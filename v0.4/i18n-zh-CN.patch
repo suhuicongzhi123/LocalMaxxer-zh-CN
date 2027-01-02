@@ -1,0 +1,1713 @@
+diff --git a/.gitignore b/.gitignore
+index e79d609..02cf5b2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,6 +7,7 @@ release/
+ !engine/assets/*.gguf
+ *.log
+ app/ui/js/
++app/ui/i18n/
+ engine/vendor/
+ engine/.cargo/
+ models/
+diff --git a/app/package.json b/app/package.json
+index a83b31a..f4d3466 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -10,7 +10,8 @@
+   "main": "dist/main/main.js",
+   "desktopName": "localmaxxer.desktop",
+   "scripts": {
+-    "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json",
++    "build": "node scripts/copy-locales.mjs && tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json",
++    "copy:locales": "node scripts/copy-locales.mjs",
+     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
+   },
+   "devDependencies": {
+diff --git a/app/scripts/copy-locales.mjs b/app/scripts/copy-locales.mjs
+new file mode 100644
+index 0000000..32e3e15
+--- /dev/null
++++ b/app/scripts/copy-locales.mjs
+@@ -0,0 +1,22 @@
++// 把仓库根目录 i18n/locales/*.json 复制到 app/ui/i18n/（随 app/ui 一起打包，无需修改各平台打包脚本）。
++// 源文件是唯一事实来源；ui/i18n 是构建产物（已在 .gitignore 中忽略）。
++import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
++const src = join(appDir, '..', 'i18n', 'locales');
++const dst = join(appDir, 'ui', 'i18n');
++if (!existsSync(src)) {
++  console.warn(`[i18n] locale directory not found: ${src}`);
++  process.exit(0);
++}
++rmSync(dst, { recursive: true, force: true });
++mkdirSync(dst, { recursive: true });
++let n = 0;
++for (const f of readdirSync(src)) {
++  if (!f.endsWith('.json')) continue;
++  cpSync(join(src, f), join(dst, f));
++  n += 1;
++}
++console.log(`[i18n] copied ${n} locale file(s) to ui/i18n`);
+diff --git a/app/src/main/main.ts b/app/src/main/main.ts
+index ac64580..c4b2014 100644
+--- a/app/src/main/main.ts
++++ b/app/src/main/main.ts
+@@ -25,6 +25,9 @@ import { VideoMaker, VideoToolResult } from './video';
+ runPendingWipe();
+ 
+ const UI_ROOT = path.resolve(__dirname, '..', '..', 'ui');
++const I18N_DIR = path.join(UI_ROOT, 'i18n');
++let uiStrings: Record<string, string> = {};
++const tr = (text: string): string => uiStrings[text] ?? text;
+ const BAR_HEIGHT = 39;
+ const isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+ const themeColors = (): { bar: string; symbols: string; back: string } => {
+@@ -305,14 +308,14 @@ async function runVideoTool(m: { id: string; call: string; args?: Record<string,
+       let p = path.resolve(ws, arg);
+       if (!fsSync.existsSync(p)) p = path.resolve(videosDir(), path.basename(arg));
+       const url = videoMaker.mediaUrl(ORIGIN, p);
+-      r = url ? { ok: true, text: `Opened ${path.basename(p)} in the player.`, title: `Opened ${path.basename(p)}`, path: p } : { ok: false, text: `${path.basename(p) || 'That'} is not a video file that exists. Render the script first.`, title: 'Video not found' };
++      r = url ? { ok: true, text: `Opened ${path.basename(p)} in the player.`, title: `Opened ${path.basename(p)}`, path: p } : { ok: false, text: `${path.basename(p) || 'That'} is not a video file that exists. Render the script first.`, title: tr('Video not found') };
+       if (url) toUI({ type: 'video_open', id: m.id, path: p, url });
+     } else {
+       r = await videoMaker.render(String(a.path ?? a.script ?? ''), ws, (pct) => toUI({ type: 'video_progress', id: m.id, call: m.call, pct }), inProjects ? videosDir() : undefined, { size: FORMAT_SIZES[videoPrefs.fmt], format: videoPrefs.fmt, voice: videoPrefs.voice, sound: videoPrefs.sound !== 'off', length: videoPrefs.len === 'auto' ? undefined : Number(videoPrefs.len) });
+       if (r.ok && r.video) toUI({ type: 'video_done', id: m.id, call: m.call, video: r.video, url: videoMaker.mediaUrl(ORIGIN, r.video.path), thumbUrl: r.video.thumb ? videoMaker.mediaUrl(ORIGIN, r.video.thumb) : null });
+     }
+   } catch (e) {
+-    r = { ok: false, text: `Rendering failed: ${e instanceof Error ? e.message : String(e)}`, title: 'Video not rendered' };
++    r = { ok: false, text: `Rendering failed: ${e instanceof Error ? e.message : String(e)}`, title: tr('Video not rendered') };
+   }
+   engine?.send({ type: 'tool_output', id: m.id, call: m.call, ok: r.ok, text: r.text, title: r.title, model: r.model, path: r.path, added: 0, removed: 0, shots: r.shots });
+ }
+@@ -399,11 +402,11 @@ async function runBrowserTool(m: { id: string; call: string; name: string; args?
+       const limit = String(args.action ?? '').toLowerCase() === 'download' ? 150_000 : 60_000;
+       r = await Promise.race([
+         browserOf(owners.get(m.id) ?? '').run(args, { workspace: m.workspace, focus: m.focus }),
+-        new Promise<DocResult>((resolve) => setTimeout(() => resolve({ ok: false, text: 'The page took too long and was skipped. Try another page or answer with what you have.', title: 'Page timed out' }), limit)),
++        new Promise<DocResult>((resolve) => setTimeout(() => resolve({ ok: false, text: 'The page took too long and was skipped. Try another page or answer with what you have.', title: tr('Page timed out') }), limit)),
+       ]);
+     }
+   } catch (e) {
+-    r = { ok: false, text: e instanceof Error ? e.message : String(e), title: m.name === 'browser' ? 'Browser error' : 'File error' };
++    r = { ok: false, text: e instanceof Error ? e.message : String(e), title: tr(m.name === 'browser' ? 'Browser error' : 'File error') };
+   }
+   engine?.send({ type: 'tool_output', id: m.id, call: m.call, ok: r.ok, text: r.text, title: r.title, model: r.model, path: r.path, added: r.added ?? 0, removed: r.removed ?? 0 });
+ }
+@@ -664,6 +667,30 @@ if (!gotLock) {
+     videoMaker.init();
+     ipcMain.handle('lmx:mediaUrl', (e, p: unknown) => (fromOurUI(e.senderFrame?.url) && typeof p === 'string' ? videoMaker.mediaUrl(ORIGIN, p) : null));
+     ipcMain.handle('lmx:existing', (e, list: unknown) => (fromOurUI(e.senderFrame?.url) && Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string' && fsSync.existsSync(p)) : []));
++    ipcMain.handle('lmx:i18n', async (e, code: unknown) => {
++      if (!fromOurUI(e.senderFrame?.url)) return null;
++      let languages: Record<string, string> = { en: 'English' };
++      try {
++        const raw = JSON.parse(await fs.readFile(path.join(I18N_DIR, 'languages.json'), 'utf8')) as unknown;
++        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
++          const list: Record<string, string> = {};
++          for (const [k, v] of Object.entries(raw)) if (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(k) && typeof v === 'string') list[k] = v;
++          if (Object.keys(list).length) languages = list;
++        }
++      } catch {
++      }
++      const want = typeof code === 'string' && code in languages ? code : 'en';
++      const strings: Record<string, string> = {};
++      if (want !== 'en') {
++        try {
++          const raw = JSON.parse(await fs.readFile(path.join(I18N_DIR, `${want}.json`), 'utf8')) as unknown;
++          if (raw && typeof raw === 'object' && !Array.isArray(raw)) for (const [k, v] of Object.entries(raw)) if (typeof v === 'string') strings[k] = v;
++        } catch {
++        }
++      }
++      uiStrings = strings;
++      return { languages, locale: want, strings };
++    });
+     ipcMain.handle('lmx:videosDir', (e) => (fromOurUI(e.senderFrame?.url) ? videosDir() : null));
+ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+   if (!fromOurUI(e.senderFrame?.url) || !p || typeof p !== 'object') return false;
+@@ -915,7 +942,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+       let p = typeof file === 'string' && file ? file : '';
+       if (!p) {
+-        const r = await dialog.showOpenDialog(win, { title: 'Choose a GGUF file', filters: [{ name: 'GGUF models', extensions: ['gguf'] }], properties: ['openFile'] });
++        const r = await dialog.showOpenDialog(win, { title: tr('Choose a GGUF file'), filters: [{ name: tr('GGUF models'), extensions: ['gguf'] }], properties: ['openFile'] });
+         if (r.canceled || !r.filePaths[0]) return null;
+         p = r.filePaths[0];
+       }
+@@ -1008,7 +1035,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+ 
+     ipcMain.handle('lmx:chooseWorkspace', async (e) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+-      const r = await dialog.showOpenDialog(win, { title: 'Choose the folder the agent works in', defaultPath: settings.agentWorkspace ?? defaultWorkspace(), properties: ['openDirectory', 'createDirectory'] });
++      const r = await dialog.showOpenDialog(win, { title: tr('Choose the folder the agent works in'), defaultPath: settings.agentWorkspace ?? defaultWorkspace(), properties: ['openDirectory', 'createDirectory'] });
+       if (r.canceled || !r.filePaths[0]) return null;
+       return r.filePaths[0];
+     });
+@@ -1050,7 +1077,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+ 
+     ipcMain.handle('lmx:pickFiles', async (e) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return [];
+-      const r = await dialog.showOpenDialog(win, { title: 'Add files to the chat', properties: ['openFile', 'multiSelections'] });
++      const r = await dialog.showOpenDialog(win, { title: tr('Add files to the chat'), properties: ['openFile', 'multiSelections'] });
+       if (r.canceled) return [];
+       return r.filePaths.slice(0, 20).map(readAttachment);
+     });
+@@ -1095,7 +1122,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+     ipcMain.handle('lmx:skills', (e) => (fromOurUI(e.senderFrame?.url) ? skills.list() : null));
+   ipcMain.handle('lmx:skillPick', async (e) => {
+     if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+-    const r = await dialog.showOpenDialog(win, { title: 'Choose a skill file', filters: [{ name: 'Skill files', extensions: ['md', 'markdown', 'mdx', 'txt'] }], properties: ['openFile', 'multiSelections'] });
++    const r = await dialog.showOpenDialog(win, { title: tr('Choose a skill file'), filters: [{ name: tr('Skill files'), extensions: ['md', 'markdown', 'mdx', 'txt'] }], properties: ['openFile', 'multiSelections'] });
+     return r.canceled ? null : r.filePaths.slice(0, 20);
+   });
+   ipcMain.handle('lmx:skillImport', (e, p: unknown) => (fromOurUI(e.senderFrame?.url) && typeof p === 'string' ? skills.add(p) : null));
+@@ -1320,7 +1347,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+ 
+     ipcMain.handle('lmx:chooseModelsDir', async (e) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+-      const r = await dialog.showOpenDialog(win, { title: 'Choose a folder for model files', defaultPath: modelsDir(), properties: ['openDirectory', 'createDirectory'] });
++      const r = await dialog.showOpenDialog(win, { title: tr('Choose a folder for model files'), defaultPath: modelsDir(), properties: ['openDirectory', 'createDirectory'] });
+       if (r.canceled || !r.filePaths[0] || path.resolve(r.filePaths[0]) === path.resolve(modelsDir())) return { dir: modelsDir(), error: null };
+       downloads.pauseAll();
+       for (let i = 0; i < 80 && downloads.busy(); i++) await new Promise((done) => setTimeout(done, 100));
+diff --git a/app/src/main/preload.ts b/app/src/main/preload.ts
+index 143363e..beed570 100644
+--- a/app/src/main/preload.ts
++++ b/app/src/main/preload.ts
+@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('lmx', {
+   chooseModelsDir: (): Promise<unknown> => ipcRenderer.invoke('lmx:chooseModelsDir'),
+   reveal: (model: string, variant: string): Promise<boolean> => ipcRenderer.invoke('lmx:reveal', { model, variant }),
+   setTheme: (colors: unknown): Promise<boolean> => ipcRenderer.invoke('lmx:theme', colors),
++  i18n: (code: string): Promise<unknown> => ipcRenderer.invoke('lmx:i18n', code),
+   coverButtons: (on: boolean): Promise<boolean> => ipcRenderer.invoke('lmx:cover', on),
+   copy: (text: string): Promise<boolean> => ipcRenderer.invoke('lmx:copy', text),
+   skills: (): Promise<unknown> => ipcRenderer.invoke('lmx:skills'),
+diff --git a/app/src/renderer/api.ts b/app/src/renderer/api.ts
+index f32be87..fe79881 100644
+--- a/app/src/renderer/api.ts
++++ b/app/src/renderer/api.ts
+@@ -109,6 +109,7 @@ export interface LmxBridge {
+   chooseModelsDir(): Promise<{ dir: string; error: string | null } | null>;
+   reveal(model: string, variant: string): Promise<boolean>;
+   setTheme(colors: { bar: string; symbols: string; back: string }): Promise<boolean>;
++  i18n(code: string): Promise<import('./i18n.js').I18nBundle | null>;
+   coverButtons(on: boolean): Promise<boolean>;
+   copy(text: string): Promise<boolean>;
+   openLink(url: string): Promise<boolean>;
+diff --git a/app/src/renderer/app.ts b/app/src/renderer/app.ts
+index 97b3fad..7907858 100644
+--- a/app/src/renderer/app.ts
++++ b/app/src/renderer/app.ts
+@@ -12,6 +12,7 @@ import { imageName } from './images.js';
+ import { initTips } from './tips.js';
+ import * as store from './store.js';
+ import { applyTheme, effectiveTheme, onTheme, setThemePref } from './theme.js';
++import { initI18n } from './i18n.js';
+ 
+ function titlebar(): HTMLElement {
+   let loaded: string | null = null;
+@@ -128,6 +129,7 @@ function setWindowIcon(): void {
+ }
+ 
+ async function boot(): Promise<void> {
++  await initI18n();
+   const restore = await window.lmx.lsRestore();
+   if (restore) store.restorePlain(restore);
+   applyTheme();
+diff --git a/app/src/renderer/chat.ts b/app/src/renderer/chat.ts
+index eba0177..18f33c4 100644
+--- a/app/src/renderer/chat.ts
++++ b/app/src/renderer/chat.ts
+@@ -36,6 +36,7 @@ import { createMe, nameRow, onName, withName } from './me.js';
+ import { PaletteItem, openPalette } from './palette.js';
+ import { notify, setNotesRight } from './notes.js';
+ import { select } from './select.js';
++import { currentLocale, languageChoices, setLocale } from './i18n.js';
+ import { ThemePref, setThemePref, themePref } from './theme.js';
+ import * as store from './store.js';
+ import { SkillUse, createSkills } from './skills.js';
+@@ -2520,6 +2521,7 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void):
+       sec('look', 'palette', 'Appearance',
+         h('div', { class: 'card set-card' },
+           setRow('Theme', null, select([{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], themePref() === 'light' ? 'light' : 'dark', (v) => setThemePref(v as ThemePref), { cls: 'sel-plain' })),
++          setRow('Interface language', null, select(languageChoices(), currentLocale(), (v) => void setLocale(v), { cls: 'sel-plain', noI18n: true })),
+         ),
+       ),
+       sec('chats', 'chats', 'Chats',
+diff --git a/app/src/renderer/i18n.ts b/app/src/renderer/i18n.ts
+new file mode 100644
+index 0000000..07b3b3d
+--- /dev/null
++++ b/app/src/renderer/i18n.ts
+@@ -0,0 +1,185 @@
++import * as store from './store.js';
++
++// 原生 i18n 最小运行时：
++// 1. 语言包由主进程从 ui/i18n/*.json 读取（源文件：仓库根目录 i18n/locales/，构建时由 scripts/copy-locales.mjs 拷贝）；
++// 2. 对外提供 t(key, vars) 供源码显式调用；
++// 3. 在源码完成全量 t() 改造前，用 DOM 兜底把现有英文界面文本替换为当前语言，AI 输出 / 用户输入 / 代码块不处理。
++//    注意：本文件不包含任何中文文案，全部译文都在 i18n/locales/zh-CN.json 中。
++
++export interface I18nBundle {
++  languages: Record<string, string>;
++  locale: string;
++  strings: Record<string, string>;
++}
++
++const EN = 'en';
++const SKIP_ATTR = '.md, .think-body, .tool-pre, code, pre, [data-no-i18n]';
++const SKIP_TEXT = 'script, style, noscript, code, pre, textarea, select, .md, .think-body, .tool-pre, .composer-input, [data-no-i18n]';
++const ATTRS = ['title', 'placeholder', 'aria-label', 'data-tip'];
++
++let locale = EN;
++let languages: Record<string, string> = { en: 'English' };
++let dict: Record<string, string> = {};
++let patterns: { re: RegExp; keys: string[]; value: string; len: number }[] = [];
++let observer: MutationObserver | null = null;
++let applying = false;
++
++const listeners = new Set<() => void>();
++const textOrigin = new WeakMap<Text, string>();
++const textLast = new WeakMap<Text, string>();
++const attrOrigin = new WeakMap<Element, Map<string, { orig: string; out: string }>>();
++
++function compile(): void {
++  patterns = [];
++  for (const [key, value] of Object.entries(dict)) {
++    if (!/\{[A-Za-z0-9_]+\}/.test(key)) continue;
++    const keys = Array.from(key.matchAll(/\{([A-Za-z0-9_]+)\}/g), (m) => m[1]);
++    const parts = key.split(/\{[A-Za-z0-9_]+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
++    patterns.push({ re: new RegExp(`^${parts.join('(.+?)')}$`), keys, value, len: key.length });
++  }
++  // 占位符多者优先；占位符数量相同时，字面量更长（更具体）者优先，避免 "{n} tokens" 抢走 "{size} · lets ... tokens" 之类的长句
++  patterns.sort((a, b) => b.keys.length - a.keys.length || b.len - a.len);
++}
++
++function fill(template: string, keys: string[], found: string[]): string {
++  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => {
++    const i = keys.indexOf(name);
++    return i >= 0 && found[i] !== undefined ? found[i] : whole;
++  });
++}
++
++/** 查词：先精确匹配，再按 {name} 模板匹配 */
++export function lookup(text: string): string | null {
++  if (!text) return null;
++  const exact = dict[text];
++  if (exact !== undefined) return exact;
++  for (const p of patterns) {
++    const m = p.re.exec(text);
++    if (m) return fill(p.value, p.keys, m.slice(1));
++  }
++  return null;
++}
++
++/** 显式翻译接口：t('Bot {step} of {total} is working', { step: 1, total: 3 }) */
++export function t(text: string, vars?: Record<string, string | number>): string {
++  const hit = lookup(text);
++  if (hit !== null) return vars ? fill(hit, Object.keys(vars), Object.values(vars).map(String)) : hit;
++  if (!vars) return text;
++  return text.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => (name in vars ? String(vars[name]) : whole));
++}
++
++export function currentLocale(): string {
++  return locale;
++}
++
++/** 语言下拉选项：[{ value: 'en', label: 'English' }, { value: 'zh-CN', label: '简体中文' }] */
++export function languageChoices(): { value: string; label: string }[] {
++  return Object.entries(languages).map(([value, label]) => ({ value, label }));
++}
++
++export function onLocale(cb: () => void): () => void {
++  listeners.add(cb);
++  return () => listeners.delete(cb);
++}
++
++function trText(raw: string): string {
++  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
++  if (!m || !m[2]) return raw;
++  const hit = lookup(m[2]);
++  return hit === null ? raw : m[1] + hit + m[3];
++}
++
++function trNode(node: Text): void {
++  if (!node.nodeValue || !node.parentElement) return;
++  if (node.parentElement.closest(SKIP_TEXT)) return;
++  let orig = textOrigin.get(node);
++  if (orig === undefined || textLast.get(node) !== node.nodeValue) {
++    orig = node.nodeValue;
++    textOrigin.set(node, orig);
++  }
++  const next = locale === EN ? orig : trText(orig);
++  if (node.nodeValue !== next) node.nodeValue = next;
++  textLast.set(node, node.nodeValue);
++}
++
++function trAttr(el: Element, name: string): void {
++  if (el.closest(SKIP_ATTR)) return;
++  const cur = el.getAttribute(name);
++  if (cur === null || !cur) return;
++  let map = attrOrigin.get(el);
++  if (!map) {
++    map = new Map();
++    attrOrigin.set(el, map);
++  }
++  let rec = map.get(name);
++  if (!rec || rec.out !== cur) {
++    rec = { orig: cur, out: cur };
++    map.set(name, rec);
++  }
++  const next = locale === EN ? rec.orig : (lookup(rec.orig) ?? rec.orig);
++  if (cur !== next) el.setAttribute(name, next);
++  rec.out = next;
++}
++
++function walk(node: Node): void {
++  if (node.nodeType === Node.TEXT_NODE) {
++    trNode(node as Text);
++    return;
++  }
++  if (node.nodeType === Node.ELEMENT_NODE) {
++    const el = node as Element;
++    for (const a of ATTRS) trAttr(el, a);
++    if (el.matches(SKIP_TEXT)) return;
++  } else if (node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE && node.nodeType !== Node.DOCUMENT_NODE) {
++    return;
++  }
++  for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
++}
++
++function applyAll(): void {
++  applying = true;
++  try {
++    document.documentElement.lang = locale;
++    if (document.body) walk(document.body);
++  } finally {
++    applying = false;
++  }
++  listeners.forEach((cb) => cb());
++}
++
++function observe(): void {
++  if (observer) return;
++  observer = new MutationObserver((muts) => {
++    if (applying || locale === EN) return;
++    applying = true;
++    try {
++      for (const m of muts) {
++        if (m.type === 'characterData') trNode(m.target as Text);
++        else if (m.type === 'attributes' && m.attributeName) trAttr(m.target as Element, m.attributeName);
++        else m.addedNodes.forEach(walk);
++      }
++    } finally {
++      applying = false;
++    }
++  });
++  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS });
++}
++
++/** 切换语言：写入偏好并立即生效（'en' 为源语言，其余读取 i18n/locales/<code>.json） */
++export async function setLocale(code: string): Promise<void> {
++  const bundle = await window.lmx.i18n(code);
++  if (!bundle) return;
++  locale = bundle.locale;
++  if (Object.keys(bundle.languages).length) languages = bundle.languages;
++  dict = bundle.strings;
++  compile();
++  store.save('lang', locale);
++  observe();
++  applyAll();
++}
++
++/** 启动时调用一次：读取上次选择的语言并开始监听新渲染的 UI */
++export async function initI18n(): Promise<void> {
++  observe();
++  await setLocale(store.load<string>('lang', EN));
++}
+diff --git a/app/src/renderer/select.ts b/app/src/renderer/select.ts
+index a1efa00..7a555b8 100644
+--- a/app/src/renderer/select.ts
++++ b/app/src/renderer/select.ts
+@@ -17,6 +17,8 @@ export interface SelectOpts {
+   disabled?: boolean;
+   icon?: string;
+   width?: number;
++  /** 选项本身是语言原名（如 English / 简体中文），不参与界面翻译 */
++  noI18n?: boolean;
+ }
+ 
+ let openClose: (() => void) | null = null;
+@@ -27,7 +29,7 @@ export function select(choices: Choice[], value: string, onChange: (v: string) =
+   const pic = h('span', { class: 'sel-pic' });
+   const btn = h('button', { class: `sel-btn ${opts.cls ?? ''}`, type: 'button', title: opts.title ?? null, 'aria-haspopup': 'listbox', 'aria-expanded': 'false', disabled: !!opts.disabled }, opts.icon ? icon(opts.icon, 14) : null, choices.some((c) => c.pic) ? pic : null, label, h('span', { class: 'sel-chev' }, icon('chevron', 13))) as HTMLButtonElement;
+   const menu = h('div', { class: 'sel-menu hidden', role: 'listbox' });
+-  const root = h('div', { class: `sel ${opts.up ? 'up' : ''}` }, btn, menu);
++  const root = h('div', { class: `sel ${opts.up ? 'up' : ''}`, ...(opts.noI18n ? { 'data-no-i18n': '' } : {}) }, btn, menu);
+   if (opts.width) menu.style.setProperty('min-width', `${opts.width}px`);
+   let focus = -1;
+ 
+diff --git a/i18n/locales/languages.json b/i18n/locales/languages.json
+new file mode 100644
+index 0000000..428630a
+--- /dev/null
++++ b/i18n/locales/languages.json
+@@ -0,0 +1,4 @@
++{
++  "en": "English",
++  "zh-CN": "简体中文"
++}
+diff --git a/i18n/locales/zh-CN.json b/i18n/locales/zh-CN.json
+new file mode 100644
+index 0000000..a64c2cb
+--- /dev/null
++++ b/i18n/locales/zh-CN.json
+@@ -0,0 +1,1245 @@
++{
++  "No model loaded": "未加载模型",
++  "Loading…": "加载中…",
++  "Engine offline": "引擎离线",
++  "Making an image…": "正在生成图像…",
++  "Load or offload a model": "加载或卸载模型",
++  "Switch to light theme": "切换到浅色主题",
++  "Switch to dark theme": "切换到深色主题",
++  "New chat": "新建对话",
++  "New job": "新建任务",
++  "New video": "新建视频",
++  "New image": "新建图像",
++  "Chat": "对话",
++  "Video": "视频",
++  "Image": "图像",
++  "Job": "任务",
++  "Settings": "设置",
++  "No chats yet": "还没有对话",
++  "Search chats": "搜索对话",
++  "Lock LocalMaxxer now": "立即锁定 LocalMaxxer",
++  "Close search": "关闭搜索",
++  "Tools in this chat": "此对话的工具",
++  "Skills": "技能",
++  "Skills in this chat": "此对话的技能",
++  "Search skills": "搜索技能",
++  "Import skill": "导入技能",
++  "Import a skill": "导入技能",
++  "No skills yet": "还没有技能",
++  "None on in this chat": "此对话未启用任何技能",
++  "A skill is a text file that teaches the AI how to do something, like writing in your style or following a checklist.": "技能是一个文本文件，用来教 AI 如何完成某件事，例如模仿你的写作风格或按清单办事。",
++  "A skill tells the AI what to do, so only import files from people you trust. Skills work with every model.": "技能会指示 AI 如何行事，因此请只导入来自可信来源的文件。技能适用于所有模型。",
++  "Wait for the answer to finish, then change the skills.": "请等待当前回答结束后再更改技能。",
++  "That skill could not be removed.": "无法移除此技能。",
++  "Choose a skill file": "选择技能文件",
++  "or drop a .md file here": "或将 .md 文件拖放到此处",
++  "Reading the file…": "正在读取文件…",
++  "Saving it to your skills…": "正在保存到技能库…",
++  "could not be imported.": "无法导入。",
++  "Imported and turned on for this chat": "已导入并在此对话中启用",
++  "no description": "无描述",
++  "PC Maxxer (Voice)": "PC Maxxer（语音）",
++  "PC Maxxer (Text)": "PC Maxxer（文本）",
++  "PC Maxxer (Text): on": "PC Maxxer（文本）：开",
++  "PC Maxxer (Text): off": "PC Maxxer（文本）：关",
++  "PC Maxxer (Voice): talk, and Qwen 4 uses your computer": "PC Maxxer（语音）：开口说话，让 Qwen 4 操作你的电脑",
++  "PC Maxxer needs Qwen 4. Download it in Settings.": "PC Maxxer 需要 Qwen 4。请先在设置中下载。",
++  "PC Maxxer needs Qwen 4. Download it in Settings → Models first.": "PC Maxxer 需要 Qwen 4。请先在“设置 → 模型”中下载。",
++  "PC Maxxer (Voice) needs Qwen 4. Download it in Settings → Models first.": "PC Maxxer（语音）需要 Qwen 4。请先在“设置 → 模型”中下载。",
++  "PC Maxxer works with Qwen 4 only. Pick Qwen 4 first.": "PC Maxxer 仅支持 Qwen 4，请先选择 Qwen 4。",
++  "Pick a voice model in Settings → Voice so you can talk to PC Maxxer.": "请在“设置 → 语音”中选择语音模型，之后就可用语音与 PC Maxxer 对话。",
++  "Pick a voice model in Settings → Voice to talk instead of typing.": "请在“设置 → 语音”中选择语音模型，即可用说话代替打字。",
++  "PC Maxxer (Voice) could not start. Is the engine running?": "PC Maxxer（语音）无法启动，引擎是否在运行？",
++  "Wait for the current answer to finish first.": "请先等待当前回答完成。",
++  "Qwen 4 uses your computer: it reads the screen, clicks, types and opens apps while you watch. Esc stops it.": "Qwen 4 将操作你的电脑：它会在你的注视下读取屏幕、点击、输入并打开应用，按 Esc 可停止。",
++  "A normal chat. Tools and files work as usual.": "普通对话，工具与文件功能照常可用。",
++  "Tell Qwen 4 what to do next": "告诉 Qwen 4 接下来做什么",
++  "Tell Qwen 4 what to do, like “open Notepad and write a shopping list”": "告诉 Qwen 4 要做什么，例如“打开记事本写一份购物清单”",
++  "PC Maxxer (Text) on: Qwen 4 uses your computer in this chat. Esc stops it.": "PC Maxxer（文本）已开启：Qwen 4 将在此对话中操作你的电脑，按 Esc 可停止。",
++  "PC Maxxer (Text) off: back to a normal chat.": "PC Maxxer（文本）已关闭：已恢复为普通对话。",
++  "Stop and offload the model": "停止并卸载模型",
++  "New instruction": "新指令",
++  "Late night maxxing": "夜深了，继续加油",
++  "Night owl maxxing": "夜猫子认真营业中",
++  "Burning the midnight oil?": "还在挑灯夜战？",
++  "Early coffee maxxing": "早咖啡续命中",
++  "Rise and maxx": "起床干活啦",
++  "Early bird maxxing": "早起的鸟儿有虫吃",
++  "Ready for some local maxxing?": "准备好本地开跑了吗？",
++  "Morning maxxing": "早安，开跑！",
++  "Fresh brain, fresh maxxing": "脑子清醒，效率拉满",
++  "Afternoon maxxing": "下午也要加油",
++  "Midday maxxing": "午间冲刺",
++  "Evening maxxing": "晚间开启",
++  "After-hours maxxing": "下班后继续加把劲",
++  "One more prompt?": "再来一条提示词？",
++  "Night shift maxxing": "夜班模式启动",
++  "Today": "今天",
++  "Yesterday": "昨天",
++  "Previous 7 days": "过去 7 天",
++  "Previous 30 days": "过去 30 天",
++  "Pick a model to start": "选择模型以开始",
++  "Pick a model to load it now": "选择模型并立即加载",
++  "No models downloaded yet": "尚未下载任何模型",
++  "No Qwen model downloaded yet": "尚未下载 Qwen 模型",
++  "Loads automatically when you send a message.": "发送消息时会自动加载。",
++  "Send": "发送",
++  "Send (Enter)": "发送 (Enter)",
++  "Stop": "停止",
++  "Earlier files": "更早的文件",
++  "More files": "更多文件",
++  "Add files": "添加文件",
++  "Add files or images": "添加文件或图片",
++  "Model cannot see images": "模型无法查看图片",
++  "Reading…": "读取中…",
++  "Talk instead of typing": "用说话代替打字",
++  "Voice typing": "语音输入",
++  "Voice typing: pick a voice model in Settings": "语音输入：请在设置中选择语音模型",
++  "Stop and turn speech into text (Esc cancels)": "停止并转为文字（Esc 取消）",
++  "Turning speech into text…": "正在将语音转为文字…",
++  "That was too short to hear anything.": "录音太短，没有听到内容。",
++  "No speech was heard. Try again a little closer to the mic.": "没有检测到语音，请靠近麦克风再试一次。",
++  "LocalMaxxer could not start the microphone.": "LocalMaxxer 无法启动麦克风。",
++  "The microphone is blocked. Allow desktop apps to use it in Windows Settings → Privacy → Microphone.": "麦克风已被阻止。请在“Windows 设置 → 隐私 → 麦克风”中允许桌面应用使用麦克风。",
++  "The microphone is blocked. Allow LocalMaxxer in System Settings → Privacy & Security → Microphone.": "麦克风已被阻止。请在“系统设置 → 隐私与安全性 → 麦克风”中允许 LocalMaxxer 使用。",
++  "The microphone is blocked. Allow it in your sound settings.": "麦克风已被阻止，请在声音设置中允许使用。",
++  "Stopped.": "已停止。",
++  "An image is being made. Wait for it, or stop it in the Image tab.": "正在生成图像，请稍候，或在“图像”标签页中停止。",
++  "Still reading your files…": "仍在读取你的文件…",
++  "The AI is still answering. Wait for it, or press stop.": "AI 仍在回答，请等待或按停止。",
++  "The engine is not running.": "引擎未运行。",
++  "The engine did not answer in time.": "引擎未能及时响应。",
++  "Your chats could not be saved. Check the free space on this drive.": "无法保存对话，请检查此磁盘的剩余空间。",
++  "Could not create a folder for this video.": "无法为此视频创建文件夹。",
++  "Choose a folder for the AI to work in first.": "请先为 AI 选择一个工作文件夹。",
++  "Loaded": "已加载",
++  "Working": "处理中",
++  "Stop the reply first": "请先停止当前回复",
++  "Unload and free the memory": "卸载并释放内存",
++  "Making an image · stop it in the Image tab to switch models": "正在生成图像 · 请到“图像”标签页停止后再切换模型",
++  "Not downloaded yet": "尚未下载",
++  "Loaded · click to switch or unload": "已加载 · 点击切换或卸载",
++  "Not loaded · loads on first message": "未加载 · 发送首条消息时加载",
++  "Too small for videos: the video guide and script need about 20K": "上下文太小，无法制作视频：视频指南和脚本约需 20K",
++  "How much of the conversation the model can see": "模型可见的对话上下文长度",
++  "How much of the context this chat uses": "此对话已使用的上下文比例",
++  "Tools: on": "工具：开",
++  "Tools: off": "工具：关",
++  "On": "开",
++  "Off": "关",
++  "The AI can work with files, run commands and use the web for agentic tasks.": "AI 可以处理文件、运行命令并使用网络来完成智能体任务。",
++  "Runs faster, but the AI can only chat. It cannot do agentic tasks.": "回复更快，但 AI 只能聊天，无法执行智能体任务。",
++  "Tool calls": "工具调用",
++  "Choose a folder": "选择文件夹",
++  "Working folder": "工作文件夹",
++  "Change folder…": "更改文件夹…",
++  "Choose a folder…": "选择文件夹…",
++  "The AI reads, writes and runs commands in this folder.": "AI 会在此文件夹中读取、写入文件和运行命令。",
++  "Thinks step by step first. Slower, smarter.": "先逐步思考，更慢但更聪明。",
++  "Answers right away.": "立即回答。",
++  "Thinking: off": "思考：关",
++  "Thinking: on": "思考：开",
++  "Thinking": "思考",
++  "DeepSeek Turbo: on": "DeepSeek Turbo：开",
++  "DeepSeek Turbo: off": "DeepSeek Turbo：关",
++  "DeepSeek Turbo": "DeepSeek Turbo",
++  "Much faster, less accurate.": "更快，但准确度略低。",
++  "Much slower, more accurate.": "更慢，但更准确。",
++  "Permissions: Bypass": "权限：跳过确认",
++  "Permissions: Ask first": "权限：先询问",
++  "Permissions": "权限",
++  "Ask first": "先询问",
++  "The AI asks before editing files, running commands or typing into web pages.": "AI 在编辑文件、运行命令或向网页输入内容前会先询问你。",
++  "Bypass permissions": "跳过确认",
++  "The AI acts without asking. File uploads still ask.": "AI 会直接执行，不再询问。上传文件仍会询问。",
++  "What video should we make?": "想制作什么视频？",
++  "Describe your video": "描述你想制作的视频",
++  "Ask for changes to the video": "提出视频修改要求",
++  "Sound": "声音",
++  "Music and sound effects are on": "音乐和音效已开启",
++  "Music and sound effects are off": "音乐和音效已关闭",
++  "Muted": "静音",
++  "Voices": "配音",
++  "Video voices": "视频配音",
++  "Voice download": "配音下载",
++  "Voices are ready": "配音已就绪",
++  "Downloading the voices": "正在下载配音模型",
++  "Checking the files": "正在校验文件",
++  "Download stopped": "下载已停止",
++  "Pick one for your video.": "为你的视频选择一个配音。",
++  "No voice": "无配音",
++  "Voice that reads the video out loud": "为视频朗读的配音",
++  "Show the download": "显示下载进度",
++  "Read your videos out loud. Pick one in the Video tab.": "让视频开口朗读。可在“视频”标签页中选择配音。",
++  "Length: auto": "时长：自动",
++  "Custom…": "自定义…",
++  "Custom": "自定义",
++  "Type any length up to 5 minutes": "输入任意时长，最长 5 分钟",
++  "Video length": "视频时长",
++  "Video length in seconds (1 to 300)": "视频时长（秒，1 到 300）",
++  "Make video": "生成视频",
++  "Make image": "生成图像",
++  "What should we draw?": "想画什么？",
++  "Describe the picture: subject, style, light, colors": "描述画面：主体、风格、光线、色彩",
++  "Describe a change, like “make the background cartoon style too”": "描述修改内容，例如“把背景也改成卡通风格”",
++  "Downloading the image model": "正在下载图像模型",
++  "Download paused": "下载已暂停",
++  "Download the image model to start": "先下载图像模型即可开始",
++  "Resume download": "继续下载",
++  "Download the image model first.": "请先下载图像模型。",
++  "No images yet": "还没有图像",
++  "Images folder": "图像文件夹",
++  "Open the Images folder": "打开图像文件夹",
++  "Could not open the Images folder.": "无法打开图像文件夹。",
++  "Click again to delete these pictures": "再点一次以删除这些图片",
++  "Open full size": "查看大图",
++  "Changed from the picture above": "在上方图片的基础上修改",
++  "Copy": "复制",
++  "Show in folder": "在文件夹中显示",
++  "Another take": "重新生成",
++  "Draw this description again with a new random start": "用新的随机起点重新生成这幅图",
++  "The chat is busy. Images start when it is free.": "对话正忙，空闲后会开始生成图像。",
++  "Another picture is being made. You can describe the next one.": "正在生成另一幅图，你可以先描述下一幅。",
++  "The chat is busy right now. Make the image when it is done.": "对话正忙，请等当前回复结束后再生成图像。",
++  "Change it": "修改画面",
++  "Redraws the picture with your change, keeping the same start so it stays close": "按你的修改重绘，沿用同一随机起点，尽量保持与原图接近",
++  "Small tweak": "微调",
++  "Keeps the picture almost exactly and only adjusts details. Faster, but it cannot change the style": "几乎完全保留原图，只调整细节。速度更快，但无法改变风格。",
++  "New take": "全新生成",
++  "Draws the updated description again from a new random start": "按更新后的描述从新的随机起点重新绘制",
++  "Draw again": "重新绘制",
++  "Reading your prompt": "正在读取提示词",
++  "Loading the image model": "正在加载图像模型",
++  "Drawing": "正在绘制",
++  "Finishing the picture": "正在完成图像",
++  "Starting": "准备开始",
++  "Image copied.": "图像已复制到剪贴板。",
++  "Could not copy the image.": "无法复制图像。",
++  "This image could not be opened": "无法打开此图像",
++  "Could not save this file": "无法保存此文件",
++  "Could not read": "无法读取",
++  "Remove": "移除",
++  "No videos yet": "还没有视频",
++  "Videos folder": "视频文件夹",
++  "Open the Videos folder": "打开视频文件夹",
++  "No video yet": "还没有视频",
++  "Delete video": "删除视频",
++  "Delete": "删除",
++  "Working…": "处理中…",
++  "Making…": "生成中…",
++  "This video could not be played. The file may have been moved or deleted.": "无法播放此视频，文件可能已被移动或删除。",
++  "That image file is gone. It may have been moved or deleted.": "找不到该图像文件，可能已被移动或删除。",
++  "That video file is gone. It may have been moved or deleted.": "找不到该视频文件，可能已被移动或删除。",
++  "Click again to delete the video and its files": "再点一次以删除视频及其文件",
++  "Click again to delete": "再点一次以删除",
++  "Delete chat": "删除对话",
++  "Clear all chats": "清除所有对话",
++  "All chats deleted.": "所有对话已删除。",
++  "No saved chats": "没有已保存的对话",
++  "Chats never leave this computer.": "对话永远不会离开这台电脑。",
++  "Tasks": "任务",
++  "Terminal": "终端",
++  "Browser": "浏览器",
++  "Media": "媒体",
++  "Context": "上下文",
++  "Local file": "本地文件",
++  "Show or hide the side panel": "显示或隐藏侧边面板",
++  "Show the side panel: tasks, terminal, browser and context": "显示侧边面板：任务、终端、浏览器和上下文",
++  "Open the side panel": "打开侧边面板",
++  "Close panel": "关闭面板",
++  "Drag to resize": "拖动调整宽度",
++  "Open a chat first. The side panel shows what the AI did in it.": "请先打开一个对话，侧边面板会显示 AI 在对话中的操作。",
++  "No tasks yet": "还没有任务",
++  "When the AI works with your files, runs commands or browses, the work shows up here. You can stop anything that is still running.": "当 AI 处理文件、运行命令或浏览网页时，这些操作会显示在这里。你可以停止仍在运行的内容。",
++  "Running in the background": "后台运行中",
++  "Stopped": "已停止",
++  "Show what the AI did": "查看 AI 做了什么",
++  "Show output": "显示输出",
++  "Show what this step did": "查看此步骤做了什么",
++  "Open this reply in the chat": "在对话中打开此回复",
++  "Preview in the browser tab": "在浏览器标签页中预览",
++  "Play in the Media tab": "在媒体标签页中播放",
++  "Clear": "清空",
++  "Nothing here yet": "这里还没有内容",
++  "Everything the AI does in this chat shows up here like a terminal log: commands with their output, files it reads and writes, and pages it opens.": "AI 在此对话中的全部操作都会像终端日志一样显示在这里：命令及输出、读写的文件，以及打开的网页。",
++  "Stop this command": "停止此命令",
++  "Waiting for your OK in the chat…": "正在对话中等待你的确认…",
++  "You declined this command.": "你拒绝了此命令。",
++  "You declined this action.": "你拒绝了此操作。",
++  "New tab": "新标签页",
++  "Close tab": "关闭标签页",
++  "Back": "返回",
++  "Forward": "前进",
++  "Reload": "重新加载",
++  "Nothing open yet": "还没有打开页面",
++  "When the AI uses the web, the page shows up here live. Click into it any time to take over, for example to sign in or finish a check.": "当 AI 使用网络时，页面会实时显示在这里。你可以随时点击接管，例如登录账号或完成验证。",
++  "Click to type an address or search": "点击输入网址或搜索",
++  "Search or type an address": "搜索或输入网址",
++  "Type an address or search": "输入网址或搜索",
++  "Click into the page to use it yourself, for example to sign in": "点击页面即可自行操作，例如登录账号",
++  "You can take over": "你可以接管操作",
++  "This chat was compacted. The summary carries over.": "此对话此前已压缩，摘要会保留。",
++  "Model": "模型",
++  "Loads on your next message": "发送下一条消息时加载",
++  "Prompt cache": "提示词缓存",
++  "After the next reply": "下一条回复后",
++  "Last reply": "上次回复",
++  "Messages": "消息",
++  "Older ones compacted": "较早的消息已压缩",
++  "In this chat": "此对话中",
++  "RAM in use": "内存占用",
++  "VRAM in use": "显存占用",
++  "Compact": "压缩",
++  "Compact chat": "压缩对话",
++  "Compact this chat": "压缩此对话",
++  "Compact and continue": "压缩并继续",
++  "Older messages become a short summary, so long chats keep going fast with room to spare.": "较早的消息会被压缩成简短摘要，让长对话依然快速、留有余量。",
++  "Play or pause (Space)": "播放 / 暂停（空格）",
++  "Loop": "循环",
++  "Playback speed": "播放速度",
++  "Previous frame (←)": "上一帧（←）",
++  "Next frame (→)": "下一帧（→）",
++  "Copy image": "复制图像",
++  "Recent": "最近",
++  "No media yet": "还没有媒体文件",
++  "Images and videos you make show up here. Videos play with frame-by-frame stepping.": "你制作的图像和视频会显示在这里。视频支持逐帧播放。",
++  "No sound": "无声音",
++  "With music": "含音乐",
++  "Close": "关闭",
++  "Cancel": "取消",
++  "Escape": "Esc",
++  "Enter": "Enter",
++  "Backspace": "退格",
++  "Tab": "Tab",
++  "Earlier messages were compacted into a summary": "较早的消息已压缩为摘要",
++  "System prompt": "系统提示词",
++  "Tool definitions": "工具定义",
++  "System prompt and tools": "系统提示词与工具",
++  "Tool calls and results": "工具调用与结果",
++  "This chat was compacted before. The summary carries over.": "此对话此前已压缩，摘要会保留。",
++  "When a chat gets long, compacting turns older messages into a short summary so you can keep going.": "对话较长时，压缩会把较早的消息变成简短摘要，让你可以继续对话。",
++  "The context is full, so the last reply was cut off. Compact the chat to keep going.": "上下文已满，上一条回复被截断。压缩对话后可继续。",
++  "Chat compacted. You can keep going.": "对话已压缩，可以继续了。",
++  "Read": "读取",
++  "2 min": "2 分钟",
++  "Edit and send again (replaces the replies after it)": "编辑并重新发送（会替换其后的回复）",
++  "Edit": "编辑",
++  "Write this answer again": "重新生成此回答",
++  "Retry": "重试",
++  "How much of the conversation was already in memory, so it did not have to be read again": "对话中有多少内容此前已在内存中，无需重新读取",
++  "Thoughts": "思考过程",
++  "The AI": "AI",
++  "stopped": "已停止",
++  "Warming up": "预热中",
++  "Replies speed up once this finishes": "完成后回复速度会提升",
++  "First token": "首 token",
++  "Speed": "速度",
++  "Preparing": "准备中",
++  "Preparing an action": "正在准备操作",
++  "Starting the answer": "开始回答",
++  "Fixing itself": "正在自我修正",
++  "Rewriting the last part": "正在重写上一条回复",
++  "Loading skill": "加载技能",
++  "Loaded skill": "已加载技能",
++  "Skill": "技能",
++  "the video": "视频",
++  "Opening": "打开",
++  "Rendering": "渲染",
++  "Browsing": "浏览网页",
++  "Searching for": "搜索",
++  "Reading the page": "读取页面",
++  "Clicking element": "点击元素",
++  "Typing into element": "在元素中输入",
++  "Pressing": "按键",
++  "Scrolling": "滚动页面",
++  "Going back": "返回上一页",
++  "Checking tabs": "检查标签页",
++  "Switching to tab": "切换标签页",
++  "Closing tab": "关闭标签页",
++  "Writing": "写入",
++  "Editing": "编辑",
++  "Reading": "读取",
++  "Searching": "搜索",
++  "Preparing a command": "准备命令",
++  "Preparing a web step": "准备网页操作",
++  "Preparing the render": "准备渲染",
++  "Writing a question": "编写问题",
++  "Waiting…": "等待中…",
++  "running…": "运行中…",
++  "waiting for you": "等待你的确认",
++  "Done.": "完成。",
++  "Done": "完成",
++  "background command": "后台命令",
++  "Preview": "预览",
++  "Show browser": "显示浏览器",
++  "Deny": "拒绝",
++  "Allow": "允许",
++  "Allow for this chat": "在此对话中允许",
++  "Allow this kind of action for the rest of this chat": "在此对话的后续操作中允许此类操作",
++  "Type your answer…": "输入你的回答…",
++  "Schedule": "计划",
++  "Daily": "每天",
++  "Repeat": "重复",
++  "Monthly": "每月",
++  "Once": "一次",
++  "Mo": "周一",
++  "Tu": "周二",
++  "We": "周三",
++  "Th": "周四",
++  "Fr": "周五",
++  "Sa": "周六",
++  "Su": "周日",
++  "Mon": "周一",
++  "Tue": "周二",
++  "Wed": "周三",
++  "Thu": "周四",
++  "Fri": "周五",
++  "Sat": "周六",
++  "Sun": "周日",
++  "Every day": "每天",
++  "Weekdays": "工作日",
++  "Weekends": "周末",
++  "Runs": "运行记录",
++  "Paused": "已暂停",
++  "Remove this time": "移除此时间",
++  "Every": "每隔",
++  "At": "时间",
++  "Cron (invalid)": "Cron 表达式（无效）",
++  "Jobs": "任务",
++  "now": "现在",
++  "Videos": "视频",
++  "Chats": "对话",
++  "Actions": "操作",
++  "Search": "搜索",
++  "Esc": "Esc",
++  "Your image is ready": "图像已生成",
++  "The image could not be made.": "无法生成图像。",
++  "Model turned off after being idle — memory released.": "模型空闲后已关闭，内存已释放。",
++  "Model off — memory released.": "模型已关闭，内存已释放。",
++  "Deleted": "已删除",
++  "Welcome to LocalMaxxer": "欢迎使用 LocalMaxxer",
++  "Built for 8GB GPUs": "专为 8GB 显卡打造",
++  "Smart loading runs big models on everyday hardware.": "智能加载让大型模型也能跑在常见硬件上。",
++  "Tuned to your hardware": "为你硬件调优",
++  "A quick speed test finds the best setup for you.": "快速测速，为你找出最佳配置。",
++  "Private & offline": "私密离线",
++  "A few seconds of quick measurements. Nothing leaves your computer.": "只需几秒钟的快速测量，所有数据都不会离开你的电脑。",
++  "Reading your hardware…": "正在读取硬件信息…",
++  "Measuring memory and GPU bandwidth…": "正在测量内存和 GPU 带宽…",
++  "Skipped": "已跳过",
++  "Processor": "处理器",
++  "Memory": "内存",
++  "Graphics card": "显卡",
++  "Graphics": "显卡",
++  "RAM read speed": "内存读取速度",
++  "VRAM speed": "显存速度",
++  "GPU link (PCIe upload)": "GPU 链路（PCIe 上传）",
++  "Graphics memory speed": "显存速度",
++  "Copy speed to graphics": "复制到显卡的速度",
++  "Your Mac": "你的 Mac",
++  "Main target": "主要目标配置",
++  "Cores": "核心",
++  "Expert kernels": "专家内核",
++  "L3 cache": "L3 缓存",
++  "L2 cache": "L2 缓存",
++  "Measured read": "实测读取",
++  "For models": "可用于模型",
++  "VRAM": "显存",
++  "Measured VRAM": "实测显存带宽",
++  "PCIe upload": "PCIe 上传",
++  "How LocalMaxxer will use it": "LocalMaxxer 将如何使用这些硬件",
++  "GPU:": "GPU：",
++  "CPU:": "CPU：",
++  "VRAM:": "显存：",
++  "RAM:": "内存：",
++  "Graphics memory:": "显存：",
++  "not used": "未使用",
++  "always-on layers + a cache of the most-used experts, re-shaped for each conversation": "常驻层 + 最常用专家的缓存，并随每次对话动态调整",
++  "the rest of the experts, computed in place by your CPU": "其余专家由 CPU 就地计算",
++  "matrix cores + int8 dot product": "矩阵核心 + int8 点积",
++  "int8 dot-product kernels (no matrix cores)": "int8 点积内核（无矩阵核心）",
++  "FP16 kernels": "FP16 内核",
++  "Type": "类型",
++  "Unified": "统一内存",
++  "Graphics can use": "显卡可用",
++  "Measured speed": "实测速度",
++  "Copy speed": "拷贝速度",
++  "Mode": "模式",
++  "CPU only": "仅 CPU",
++  "None detected": "未检测到",
++  "No GPU": "无 GPU",
++  "Shared memory": "共享内存",
++  "Pick a look": "选择外观",
++  "You can switch any time in Settings.": "之后可随时在设置中切换。",
++  "Dark": "深色",
++  "Light": "浅色",
++  "Choose a model": "选择模型",
++  "Qwen-Image-2.1 Turbo": "Qwen-Image-2.1 Turbo",
++  "Optional": "可选",
++  "Skip for now": "暂时跳过",
++  "Set a PIN": "设置 PIN 码",
++  "Lock it with a PIN": "用 PIN 码锁定",
++  "Lock instantly from the sidebar": "可从侧栏一键锁定",
++  "Panic button in Settings erases everything": "设置中的紧急按钮可抹除全部数据",
++  "You can open LocalMaxxer while it downloads. Chat starts as soon as it finishes.": "下载时可以照常打开 LocalMaxxer，下载完成后即可开始对话。",
++  "Open LocalMaxxer": "打开 LocalMaxxer",
++  "Continue": "继续",
++  "Try again": "重试",
++  "Re-scan": "重新检测",
++  "Scan again": "重新扫描",
++  "Looking for microphones…": "正在查找麦克风…",
++  "Download": "下载",
++  "Pause": "暂停",
++  "Resume": "继续",
++  "Delete files": "删除文件",
++  "Download failed": "下载失败",
++  "This model is not available for download yet.": "此模型暂不可下载。",
++  "Verifying the file…": "正在校验文件…",
++  "Getting ready…": "准备中…",
++  "Getting the model ready. This takes a few minutes, once…": "正在准备模型，只需等待几分钟…",
++  "You can close LocalMaxxer. The download keeps going on its own.": "可以关闭 LocalMaxxer，下载会在后台继续。",
++  "Downloading": "下载中",
++  "Installing. LocalMaxxer restarts by itself.": "正在安装，LocalMaxxer 会自动重启。",
++  "Checking": "检查中",
++  "Check again": "再次检查",
++  "Up to date": "已是最新版本",
++  "Check for updates": "检查更新",
++  "Update download": "更新下载",
++  "Download it and drag it to Applications to get it.": "下载后将其拖入“应用程序”即可更新。",
++  "Run the installer again to get it.": "重新运行安装程序即可更新。",
++  "New update available": "有新的更新可用",
++  "Update": "更新",
++  "You have": "当前版本",
++  "In Image tab": "图像页正在使用",
++  "Delete this image model": "删除此图像模型",
++  "Not available": "暂不可用",
++  "Checking…": "检查中…",
++  "In chat": "对话已加载",
++  "Use in chat": "在对话中使用",
++  "Turn off and free the memory": "关闭并释放内存",
++  "Turn on now": "立即开启",
++  "Load the model now": "立即加载模型",
++  "Extension": "扩展",
++  "Version & Updates": "版本与更新",
++  "Model & memory": "模型与内存",
++  "Models": "模型",
++  "Voice": "语音",
++  "Tools": "工具",
++  "Privacy & security": "隐私与安全",
++  "Appearance": "外观",
++  "Storage": "存储",
++  "RAM": "内存",
++  "Graphics memory": "显存",
++  "Model files and working memory used by the engine": "引擎使用的模型文件和运行内存",
++  "Model layers and the expert cache on the GPU": "GPU 上的模型层和专家缓存",
++  "Maximum speed": "最高速度",
++  "Turn the model off when idle": "空闲时关闭模型",
++  "Frees all its memory after a quiet period. It reloads on your next message.": "静置一段时间后释放全部内存，下次发送消息时会重新加载。",
++  "Never": "从不",
++  "After 5 min": "5 分钟后",
++  "After 15 min": "15 分钟后",
++  "After 30 min": "30 分钟后",
++  "After 1 hour": "1 小时后",
++  "Off: quieter and cooler, but slower, most of all with long prompts.": "关闭：更安静、更凉爽，但速度更慢，长提示词时尤为明显。",
++  "Compact 2-bit": "紧凑型 2-bit",
++  "Standard 4-bit": "标准型 4-bit",
++  "High 5-bit": "高精度 5-bit",
++  "Near-lossless 8-bit": "近无损 8-bit",
++  "Q4_K_M · 4-bit": "Q4_K_M · 4-bit",
++  "148 MB · fastest, good for clear speech": "148 MB · 速度最快，适合清晰语音",
++  "488 MB · more accurate, still quick": "488 MB · 更准确，速度依然很快",
++  "574 MB · most accurate": "574 MB · 最准确",
++  "Microphone": "麦克风",
++  "Which microphone voice typing listens to.": "语音输入使用的麦克风。",
++  "Language": "语言",
++  "Auto-detect works for most speech. Pick your language if it guesses wrong.": "自动检测适用于大多数语音。如果识别不准确，可手动选择语言。",
++  "Auto-detect": "自动检测",
++  "English": "英语",
++  "Spanish": "西班牙语",
++  "German": "德语",
++  "French": "法语",
++  "Italian": "意大利语",
++  "Portuguese": "葡萄牙语",
++  "Dutch": "荷兰语",
++  "Polish": "波兰语",
++  "Russian": "俄语",
++  "Ukrainian": "乌克兰语",
++  "Serbian": "塞尔维亚语",
++  "Croatian": "克罗地亚语",
++  "Turkish": "土耳其语",
++  "Arabic": "阿拉伯语",
++  "Hindi": "印地语",
++  "Chinese": "中文",
++  "Japanese": "日语",
++  "Korean": "韩语",
++  "Downloading the voice model. Voice typing works when it is done.": "正在下载语音模型，下载完成后即可使用语音输入。",
++  "Resuming the voice model download.": "正在继续下载语音模型。",
++  "unknown reason": "未知原因",
++  "Let the AI use tools": "允许 AI 使用工具",
++  "The AI can read and edit files in each chat’s folder, run commands and use the web when a question needs it, and just answers when it does not.": "AI 可以在每个对话的文件夹中读取和编辑文件、运行命令，并在需要时使用网络；不需要时会直接回答。",
++  "Search engine": "搜索引擎",
++  "DuckDuckGo": "DuckDuckGo",
++  "Bing": "Bing",
++  "Brave Search": "Brave Search",
++  "Research limit": "调研上限",
++  "Thinking limit": "思考上限",
++  "The most the AI may think before each answer. Steps that use tools get a shorter limit. Lower is faster.": "AI 在每次回答前最多可以思考的内容量。使用工具的步骤上限更短，设低一些速度更快。",
++  "Short · 1,000 tokens": "简短 · 1,000 tokens",
++  "Medium · 3,000 tokens": "中等 · 3,000 tokens",
++  "Long · 12,000 tokens": "较长 · 12,000 tokens",
++  "No limit": "不限制",
++  "App lock": "应用锁",
++  "Ask for a PIN when LocalMaxxer opens and keep chats and jobs encrypted on disk. Three wrong PINs erase everything.": "打开 LocalMaxxer 时要求输入 PIN 码，并将磁盘上的对话和任务加密保存。连续输错三次将抹除全部数据。",
++  "App lock is on. LocalMaxxer restarts once to remove the old unencrypted copies.": "应用锁已开启。LocalMaxxer 将重启一次，以移除旧的未加密副本。",
++  "Turn off the app lock": "关闭应用锁",
++  "Enter your PIN. Chats are then stored without encryption.": "输入 PIN 码。关闭后对话将以未加密方式存储。",
++  "Your chats could not be saved without the lock. Free some space, then try again.": "关闭应用锁后无法保存对话。请释放一些磁盘空间后重试。",
++  "Too many wrong PINs. Erasing everything…": "PIN 码错误次数过多，正在抹除全部数据…",
++  "App lock is off.": "应用锁已关闭。",
++  "Lock now": "立即锁定",
++  "Closes your chats until the PIN is entered again.": "锁定并关闭对话，重新输入 PIN 码后才能访问。",
++  "Lock": "锁定",
++  "Panic: erase everything": "紧急清除：抹除全部数据",
++  "Erase everything": "抹除全部数据",
++  "Theme": "主题",
++  "Model files folder": "模型文件文件夹",
++  "Change": "更改",
++  "Re-check the hardware after an upgrade or driver update.": "升级硬件或更新驱动后，可重新检测硬件。",
++  "Use 4 to 8 digits.": "请输入 4 到 8 位数字。",
++  "LocalMaxxer is locked": "LocalMaxxer 已锁定",
++  "Erasing everything": "正在抹除全部数据",
++  "Too many wrong PINs. LocalMaxxer is deleting its models, chats and caches, then it restarts fresh.": "PIN 码错误次数过多。LocalMaxxer 正在删除模型、对话和缓存，随后将以全新状态重启。",
++  "Choose a PIN": "设置 PIN 码",
++  "4 to 8 digits. 6 or more is much harder to guess.": "4 到 8 位数字。6 位以上更难猜中。",
++  "Enter it again": "再次输入",
++  "There is no way to recover a forgotten PIN.": "忘记 PIN 码将无法找回。",
++  "The PINs did not match. Start again.": "两次输入的 PIN 码不一致，请重新开始。",
++  "Could not turn on the lock.": "无法开启应用锁。",
++  "Hold to erase everything": "长按以抹除全部数据",
++  "Erasing…": "正在抹除…",
++  "Erase everything?": "抹除全部数据？",
++  "less than 2 min left": "剩余不到 2 分钟",
++  "less than a minute left": "剩余不到 1 分钟",
++  "Fits a 4 GB graphics card + 16 GB RAM": "适配 4 GB 显存显卡 + 16 GB 内存",
++  "Fits an 8 GB graphics card + 16 GB RAM": "适配 8 GB 显存显卡 + 16 GB 内存",
++  "Fits an 8 GB graphics card + 24 GB RAM": "适配 8 GB 显存显卡 + 24 GB 内存",
++  "Needs 32 GB RAM": "需要 32 GB 内存",
++  "Needs 64 GB RAM": "需要 64 GB 内存",
++  "Needs more than 64 GB RAM": "需要超过 64 GB 内存",
++  "Looking up every version on Hugging Face…": "正在 Hugging Face 上查询所有版本…",
++  "Could not start": "无法开始",
++  "No downloadable versions found for this model yet.": "暂未找到此模型的可下载版本。",
++  "No GGUF versions found.": "未找到 GGUF 版本。",
++  "Smaller versions use fewer bits per weight: they fit smaller PCs and run faster, with slightly lower quality. \"Original weights\" (F16/BF16) are the full-quality files for very large PCs. Every download is checked against Hugging Face before use.": "更小的版本每个权重使用的位数更少：占用更小、运行更快，但质量会略低。“原始权重”（F16/BF16）是适合超大配置电脑的全质量文件。每次下载在使用前都会与 Hugging Face 校验。",
++  "A smaller GPU works fine: the always-on part of the model lives on it, experts stream from RAM.": "较小的显卡也能正常工作：模型的常驻部分放在显卡上，专家从内存流式加载。",
++  "A 4GB card still helps: LocalMaxxer keeps the core of the model on it and runs experts from RAM.": "4GB 显卡依然有用：LocalMaxxer 会把模型核心放在显卡上，专家在内存中运行。",
++  "No supported GPU found — LocalMaxxer will run models on your CPU. Expect slower, but usable, speeds.": "未检测到受支持的 GPU——LocalMaxxer 将在 CPU 上运行模型，速度会较慢但仍可用。",
++  "Plenty of VRAM: more experts fit on the GPU, so you get extra speed and higher-quality packs.": "显存充足：更多专家可以放在 GPU 上，因此速度更快，也能使用更高质量的模型包。",
++  "Lots of VRAM: most of the model can live on the GPU. Expect top speeds.": "显存非常充足：模型的大部分都可以放在 GPU 上，速度将达到最高水平。",
++  "Your Mac shares its memory between the processor and the graphics, so LocalMaxxer keeps as much of the model as it can right on the GPU.": "Mac 的处理器和显卡共享内存，因此 LocalMaxxer 会尽可能把更多的模型放在 GPU 上。",
++  "To": "至",
++  "Something went wrong. Try again.": "出了点问题，请重试。",
++  "Didn’t catch that. Try again.": "没听清，请再说一次。",
++  "Listening. What next?": "我在听，接下来做什么？",
++  "Ready. Tell me what to do.": "准备好了，告诉我该做什么。",
++  "Qwen 4 could not load. Try again.": "Qwen 4 加载失败，请重试。",
++  "Run large AI models privately on the PC you already have. LocalMaxxer is tuned for the most common setup — an 8GB graphics card and 16GB of RAM — and adapts to yours.": "在你已有的电脑上私密运行大型 AI 模型。LocalMaxxer 针对最常见的配置——8GB 显卡和 16GB 内存——做了优化，也会自动适配你的硬件。",
++  "Run large AI models privately on the Mac you already have. LocalMaxxer adapts to your chip and how much memory it has.": "在你已有的 Mac 上私密运行大型 AI 模型。LocalMaxxer 会自动适配你的芯片与内存容量。",
++  "Starting…": "正在启动…",
++  "Vertical, 1080×1920": "竖屏，1080×1920",
++  "Wide, 1920×1080": "横屏，1920×1080",
++  "Square, 1080×1080": "方形，1080×1080",
++  "Play this video": "播放此视频",
++  "No output.": "无输出。",
++  "a file": "一个文件",
++  "run this command": "运行此命令",
++  "write this file": "写入此文件",
++  "make this edit": "应用此编辑",
++  "type this into the page": "向页面输入内容",
++  "click this on the page": "点击页面上的元素",
++  "press this key on the page": "在页面按下此键",
++  "do this": "执行此操作",
++  "ran a command": "运行了命令",
++  "searched your files": "搜索了你的文件",
++  "used the browser": "使用了浏览器",
++  "asked you a question": "向你提出了一个问题",
++  "a video": "一个视频",
++  "make videos": "制作视频",
++  "start chatting": "开始对话",
++  "Copy to clipboard": "复制到剪贴板",
++  "Copied": "已复制",
++  "Copy failed": "复制失败",
++  "Click again to delete these files": "再点一次以删除这些文件",
++  "After you switch LocalMaxxer on in System Settings, come back and press Check again. Already on? Switch it off and on again.": "在“系统设置”中开启 LocalMaxxer 后，请返回并再次点击“检查”。如果已经开启，请先关闭再重新开启。",
++  "Required. Lets Qwen 4 read app windows, click and type.": "必需。允许 Qwen 4 读取应用窗口、点击和输入。",
++  "Open Settings": "打开系统设置",
++  "Required for voice. Your voice is turned into text on this Mac.": "语音功能必需。你的语音会在此 Mac 上转为文字。",
++  "Input Monitoring": "输入监控",
++  "Optional. Lets the Esc key stop PC Maxxer. The Stop button always works.": "可选。允许按 Esc 停止 PC Maxxer；停止按钮始终有效。",
++  "Let PC Maxxer use your Mac": "允许 PC Maxxer 使用你的 Mac",
++  "macOS asks you to allow this once. Everything stays on your Mac.": "macOS 只会询问一次授权，所有数据都留在你的 Mac 上。",
++  "For PC Maxxer: lets Qwen 4 read app windows, click and type when you ask it to. Also lets Esc stop it.": "用于 PC Maxxer：允许 Qwen 4 在你要求时读取应用窗口、点击和输入；也允许按 Esc 停止。",
++  "For voice typing and PC Maxxer (Voice). Your voice is turned into text on this Mac.": "用于语音输入和 PC Maxxer（语音）。你的语音会在此 Mac 上转为文字。",
++  "Let LocalMaxxer help on your Mac": "允许 LocalMaxxer 在你的 Mac 上提供协助",
++  "Optional. Chat, code, images and videos work without this. macOS asks once, and you can change it any time in System Settings.": "可选。不授权也可以聊天、写代码、生成图像和视频。macOS 只会询问一次，之后可随时在“系统设置”中更改。",
++  "For Accessibility, switch LocalMaxxer on in the list that opens, then come back here.": "在“辅助功能”列表中开启 LocalMaxxer，然后回到这里。",
++  "Pick a model any time in Settings.": "可随时在设置中选择模型。",
++  "No GPU found — CPU mode": "未检测到 GPU — 仅使用 CPU",
++  "AVX-512 VNNI": "AVX-512 VNNI",
++  "US male": "美式男声",
++  "US female": "美式女声",
++  "UK male": "英式男声",
++  "UK female": "英式女声",
++  "vertical 1080x1920 for TikTok, Shorts and Reels": "竖屏 1080×1920，适合 TikTok、Shorts 和 Reels",
++  "horizontal 1920x1080 for YouTube and presentations": "横屏 1920×1080，适合 YouTube 和演示",
++  "square 1080x1080 for feeds": "方形 1080×1080，适合信息流",
++  "Changing the picture above": "正在修改上方的图片",
++  "Agent": "智能体",
++  "Quick": "快速",
++  "Square": "方形",
++  "Tall": "竖屏",
++  "Wide": "宽屏",
++  "Tools on: the AI can work with files, commands and the web.": "工具已开启：AI 可以处理文件、运行命令和使用网络。",
++  "Tools off: faster replies, chat only.": "工具已关闭：回复更快，仅支持聊天。",
++  "The engine restarted.": "引擎已重启。",
++  "It starts when the current work is done.": "当前任务完成后开始。",
++  "Exit": "退出",
++  "New bot": "新建机器人",
++  "Talk, write code, use tools": "对话、写代码、用工具",
++  "Make pictures from words": "用文字生成图片",
++  "Make videos from words": "用文字生成视频",
++  "Chat, Image or Video": "对话、图像或视频",
++  "Bot chats": "机器人对话",
++  "Pin on top": "置顶",
++  "Describe one and it is saved as an MP4 on your {PC}.": "描述一段视频，生成后将以 MP4 格式保存在你的 {PC} 上。",
++  "The chat is busy right now. Make the video when it is done.": "对话正忙，请等当前回复结束后再生成视频。",
++  "Download the video model first.": "请先下载视频模型。",
++  "Could not open the Videos folder.": "无法打开视频文件夹。",
++  "Click again to delete the video": "再点一次以删除视频",
++  "Describe one and it is made on your {PC}.": "描述一幅画面，生成后会保存在你的 {PC} 上。",
++  "{n} pictures": "{n} 张图片",
++  "Not seen": "未查看",
++  "No microphone was found on this {PC}. Plug one in to use voice typing.": "未在这台 {PC} 上找到麦克风，请插入麦克风后再使用语音输入。",
++  "Hi, I am {name}": "你好，我是 {name}",
++  "I work in the cycle “{cycle}”. Take me out of it to run me alone.": "我在循环“{cycle}”中工作。把我移出循环后即可单独运行。",
++  "Press Run or ask me something.": "按“运行”或直接问我。",
++  "I need a job first.": "我需要先有一个任务。",
++  "{model} running privately on your {PC}": "{model} 正在你的 {PC} 上私密运行",
++  "Download {model} to start chatting": "下载 {model} 即可开始对话",
++  "Download {model} to make videos": "下载 {model} 即可制作视频",
++  "It is saved on this {PC} and checked for integrity before it is used.": "它会保存在这台 {PC} 上，使用前会校验完整性。",
++  "{n} skills": "{n} 个技能",
++  "{name} is ready.": "{name} 已就绪。",
++  "All Models ({kind})": "全部模型（{kind}）",
++  "Search Models": "搜索模型",
++  "Interface language": "界面语言",
++  "Popular": "热门",
++  "Uncensored": "无审查",
++  "Installed": "已安装",
++  "Import": "导入",
++  "Search models": "搜索模型",
++  "No microphone found on this {PC}": "未在这台 {PC} 上找到麦克风",
++  "The download could not start.": "无法开始下载。",
++  "Click again to delete all {n}": "再点一次以删除全部 {n} 个对话",
++  "Turbo Models": "Turbo 模型",
++  "All Models": "全部模型",
++  "No models yet": "还没有模型",
++  "We tested these models and made our engine extra fast for them. All other models run on our general engine.": "我们测试了这些模型，并为它们专门优化了引擎速度。其他模型均使用通用引擎运行。",
++  "On, for every model. Turn it off if your {PC} gets too loud or hot.": "对所有模型开启。如果这台 {PC} 噪音太大或发热严重，可以关闭。",
++  "Talk instead of typing: the mic button in the chat box turns your speech into text, fully on this {PC}.": "用说话代替打字：输入框中的麦克风按钮会把语音转为文字，全程在这台 {PC} 上完成。",
++  "Press the mic in the chat box to talk, and press it again to stop. Speech is turned into text on this {PC} and never leaves it.": "点击输入框中的麦克风即可说话，再次点击即可停止。语音会在这台 {PC} 上转为文字，绝不会离开这台 {PC}。",
++  "Used when the AI searches the web. Searches go from this {PC} straight to that site. If one does not answer, the next one is used.": "AI 搜索网页时使用。搜索请求会从这台 {PC} 直接发送到所选网站；若某个引擎无响应，会自动改用下一个。",
++  "Takes turns between all four": "在四个引擎之间轮流使用",
++  "Mixed": "混合",
++  "The most the AI may search and read online before it answers. Also for bots.": "AI 在回答前最多可在线搜索和阅读的次数，对机器人同样适用。",
++  "On. LocalMaxxer asks for your PIN when it opens. Chats and bots are stored encrypted (AES-256, key made from your PIN with scrypt). Three wrong PINs erase everything.": "开启后，打开 LocalMaxxer 时会要求输入 PIN 码。对话和机器人数据均加密存储（AES-256，密钥由 PIN 码经 scrypt 生成）。连续输错三次将抹除全部数据。",
++  "Deletes every downloaded model, all chats and bots, the agent browser profile, settings and caches from this {PC}, then restarts LocalMaxxer like new. Files made by AI models in your folders stay.": "删除这台 {PC} 上所有已下载模型、全部对话和机器人、智能体浏览器配置、设置和缓存，然后以全新状态重启 LocalMaxxer。AI 模型在你文件夹中生成的文件会保留。",
++  "{size} GB RAM": "{size} GB 内存",
++  "{n} cores": "{n} 核",
++  "All models are deleted. Your other files were not touched.": "所有模型已删除，你的其他文件未受影响。",
++  "Delete All Models": "删除所有模型",
++  "Update · {size} MB": "更新 · {size} MB",
++  "In Video tab": "视频页正在使用",
++  "Use in Video": "在视频中使用",
++  "Use in Image": "在图像中使用",
++  "Delete this video model": "删除此视频模型",
++  "Delete this download": "删除此下载",
++  "File not found": "找不到文件",
++  "Find it": "查找文件",
++  "Needs {need} GB free, you have {free} GB": "需要 {need} GB 可用空间，当前只有 {free} GB",
++  "Show in folder · {path}": "在文件夹中显示 · {path}",
++  "Click again to remove it": "再点一次以移除",
++  "Remove from the list. Your file stays.": "从列表中移除，文件仍会保留。",
++  "Reloading with {ctx} context…": "正在以 {ctx} 上下文重新加载…",
++  "Think": "思考",
++  "Folder": "文件夹",
++  "Its own": "独立",
++  "Open the folder": "打开文件夹",
++  "Identity": "身份",
++  "Name": "名称",
++  "Label, like News reader": "标签，如“新闻阅读器”",
++  "Color": "颜色",
++  "Plain": "默认",
++  "Orange": "橙色",
++  "Yellow": "黄色",
++  "Green": "绿色",
++  "Teal": "青色",
++  "Blue": "蓝色",
++  "Purple": "紫色",
++  "Pink": "粉色",
++  "More": "更多",
++  "Get a model": "获取模型",
++  "Tell me by": "通知方式",
++  "Show me": "显示方式",
++  "Message": "消息",
++  "Whole screen": "全屏",
++  "Bots": "机器人",
++  "Bot": "机器人",
++  "Cycles": "循环",
++  "Find a bot": "查找机器人",
++  "Who is next?": "谁接棒？",
++  "Who goes first?": "谁先开始？",
++  "What should {name} do with it?": "接下来让 {name} 做什么？",
++  "Deleted bot": "已删除的机器人",
++  "reports to you": "直接向你汇报",
++  "Take out": "移出",
++  "Earlier": "更早",
++  "Later": "更晚",
++  "Stop {name}": "停止 {name}",
++  "Run {name}": "运行 {name}",
++  "Save": "保存",
++  "Run": "运行",
++  "Tools: {model} can only chat for now": "工具：{model} 目前只能聊天",
++  "Thinking: {model} always answers right away": "思考：{model} 总是立即回答",
++  "Does not fit in this {PC}’s memory": "超出这台 {PC} 的内存容量",
++  "No microphone was found on this {PC}. Plug one in to use PC Maxxer (Voice).": "未在这台 {PC} 上找到麦克风，请插入麦克风后再使用 PC Maxxer（语音）。",
++  "Vision is still downloading: {pct}%": "视觉组件仍在下载：{pct}%",
++  "Vision is downloading first ({size}). Send your picture again when it is done.": "视觉组件正在下载（{size}）。下载完成后请重新发送图片。",
++  "Download {model} first — open Models to get it.": "请先下载 {model} — 打开“模型”即可获取。",
++  "The model is not on this {PC} any more.": "这台 {PC} 上已没有此模型。",
++  "⚠ This does not fit in a context of {n} tokens. Pick a longer context under the message box, or send less at once.": "⚠ 这超出了 {n} 个 tokens 的上下文容量。请在输入框下方选择更大的上下文，或减少一次发送的内容。",
++  "{n} more lines": "还有 {n} 行",
++  "exit code {code}": "退出码 {code}",
++  "{n} tokens": "{n} 个 tokens",
++  "reading {pct}%": "读取 {pct}%",
++  "Needs your answer": "等待你的回答",
++  "Waits for the other model": "等待另一个模型",
++  "Loading the model": "正在加载模型",
++  "Writing the report": "正在撰写报告",
++  "Making an image": "正在生成图像",
++  "Writing a file": "正在写入文件",
++  "Editing a file": "正在编辑文件",
++  "Searching files": "正在搜索文件",
++  "Running a command": "正在运行命令",
++  "Making a video": "正在生成视频",
++  "Using your PC": "正在操作你的电脑",
++  "Your name": "你的名字",
++  "just now": "刚刚",
++  "{n} min ago": "{n} 分钟前",
++  "{n} h ago": "{n} 小时前",
++  "{n} days ago": "{n} 天前",
++  "Runs in “{cycle}”": "在“{cycle}”中运行",
++  "Runs when you are done": "完成后运行",
++  "Runs in {n} s": "{n} 秒后运行",
++  "Runs {when}": "{when}运行",
++  "Did not finish": "未完成",
++  "Needs a job": "需要任务",
++  "Bot {step} of {total} is working": "第 {step}/{total} 个机器人正在工作",
++  "No bots yet": "还没有机器人",
++  "Save your changes?": "保存更改？",
++  "{name} is not saved yet.": "{name} 尚未保存。",
++  "You changed {name}.": "你修改了 {name}。",
++  "Do not save": "不保存",
++  "Give the bot a job or a skill first.": "请先为机器人设置任务或技能。",
++  "Pick at least two bots.": "请至少选择两个机器人。",
++  "Nothing found": "未找到内容",
++  "Find in {title}": "在“{title}”中查找",
++  "All asleep": "全部休眠",
++  "Nothing is planned": "暂无计划",
++  "Make your first bot": "创建你的第一个机器人",
++  "Give it a job. It works on this {PC} and tells you when it is done.": "给它一个任务，它会在这台 {PC} 上完成并通知你。",
++  "Let bots work one after another": "让机器人依次工作",
++  "The first one hands its result to the next.": "前一个会把结果交给下一个。",
++  "Save and add": "保存并添加",
++  "Save and run": "保存并运行",
++  "Save skill": "保存技能",
++  "No skill": "无技能",
++  "Edit this skill": "编辑此技能",
++  "This skill file is gone.": "此技能文件已不存在。",
++  "Look at Hacker News and tell me the five best posts about AI.": "看看 Hacker News，告诉我五篇关于 AI 的最佳文章。",
++  "“{cycle}” decides when this bot runs.": "由“{cycle}”决定此机器人的运行时间。",
++  "Open the cycle": "打开循环",
++  "The job is done. My report shows up here.": "任务完成后，报告会显示在这里。",
++  "Add a bot": "添加机器人",
++  "{n} before": "前 {n} 个",
++  "{n} after": "后 {n} 个",
++  "Instantly": "立即",
++  "Runs when you press Run": "按下“运行”时触发",
++  "Pick a time in the future": "请选择将来的时间",
++  "Pause the schedule": "暂停计划",
++  "Turn the schedule on": "开启计划",
++  "Earlier days": "更早的日期",
++  "Later days": "更晚的日期",
++  "Add a time": "添加时间",
++  "Last day": "最后一天",
++  "How often": "重复频率",
++  "Day": "日",
++  "Days": "星期",
++  "Time": "时间",
++  "Hour": "小时",
++  "Minute": "分钟",
++  "AM": "上午",
++  "PM": "下午",
++  "Other": "其他",
++  "Less": "减少",
++  "minutes": "分钟",
++  "hours": "小时",
++  "days": "天",
++  "Next: {when}": "下次：{when}",
++  "After {n}": "第 {n} 次后",
++  "Display name": "显示名称",
++  "Usage limits": "用量限制",
++  "Settings and models": "设置与模型",
++  "It stays on this {PC}. LocalMaxxer only uses it to greet you.": "仅保存在这台 {PC} 上，LocalMaxxer 只会用它来称呼你。",
++  "User": "用户",
++  "Press the button to reset your usage limit": "按下按钮重置你的用量限制",
++  "$20 a month": "每月 20 美元",
++  "$100 a month": "每月 100 美元",
++  "$200 a month": "每月 200 美元",
++  "And there’s still": "结果还是",
++  "a fucking limit": "有个破限制",
++  "Keep it": "留着吧",
++  "Now the limit can wait 5 hours": "现在限制可以再等 5 小时",
++  "Unlimited usage activated": "无限用量已激活",
++  "Resets in": "重置倒计时",
++  "Reset usage": "重置用量",
++  "It’s your own damn GPU.": "这可是你自己的显卡。",
++  "Reset usage again": "重新重置用量",
++  "Reset again": "再重置一次",
++  "Giving it all back": "全部奉还",
++  "And it stays there": "而且会一直保持",
++  "{v}% used": "已用 {v}%",
++  "Unlimited": "无限制",
++  "never": "从不",
++  "Session": "本次会话",
++  "Week": "本周",
++  "Built for your Mac": "为你的 Mac 打造",
++  "Get started": "开始使用",
++  "Choose a display name": "选择显示名称",
++  "Default will say “{name}” if not selected": "不填写时默认称呼“{name}”",
++  "App lock is on. Your chats and bots are encrypted on this {PC}.": "应用锁已开启。对话和机器人数据已在这台 {PC} 上加密保存。",
++  "Optional. With a PIN, your chats and bots are encrypted on this {PC} (AES-256), and LocalMaxxer asks for the PIN when it starts. Three wrong PINs erase everything.": "可选。设置 PIN 码后，对话和机器人数据会在这台 {PC} 上加密保存（AES-256），启动 LocalMaxxer 时需输入 PIN 码。连续输错三次将抹除全部数据。",
++  "Encrypted chats and bots, decrypted only in memory": "对话和机器人数据加密存储，仅在内存中解密",
++  "Your model is {model}. It downloads once, stays on this {PC} and is checked for integrity before use.": "你的模型是 {model}。只需下载一次，保存在这台 {PC} 上，并在使用前校验完整性。",
++  "Your model is {model} ({size}). It downloads once, stays on this {PC} and is checked for integrity before use.": "你的模型是 {model}（{size}）。只需下载一次，保存在这台 {PC} 上，并在使用前校验完整性。",
++  "We picked the best fit for {ram} GB of RAM. You can add or switch models any time in Settings.": "已根据 {ram} GB 内存为你挑选最合适的模型。之后可随时在设置中添加或切换模型。",
++  "Optional · {size} GB download · makes pictures from your words": "可选 · {size} GB 下载 · 用文字生成图片",
++  " · partly from the SSD, slower": " · 部分从 SSD 读取，速度较慢",
++  "{size} GB download": "{size} GB 下载",
++  "{model} is downloaded and ready. Say hi.": "{model} 已下载完成，随时可用。和它打个招呼吧。",
++  "Allowed": "已允许",
++  "Accessibility": "辅助功能",
++  "Fits in the graphics card completely": "完全放入显卡运行",
++  "Graphics card + RAM": "显卡 + 内存",
++  "Part of it runs from normal memory": "部分模型从内存运行",
++  "Runs on the processor from normal memory": "由处理器从内存运行",
++  "Larger than the memory, so parts are read from the drive. Slow, but it runs.": "超出内存容量，部分内容需从硬盘读取。速度较慢，但可以运行。",
++  "Larger than the graphics card, so parts wait in normal memory. Slower.": "超出显存容量，部分内容会在内存中等待。速度较慢。",
++  "Search Hugging Face, or paste a link": "搜索 Hugging Face，或粘贴链接",
++  "The search did not work. Try again.": "搜索失败，请重试。",
++  "Checking how it runs on this {PC}": "正在检查它在这台 {PC} 上的运行情况",
++  "This model could not be checked. Try again.": "无法检查此模型，请重试。",
++  "This model does not run yet.": "暂不支持运行此模型。",
++  "From your link": "来自你的链接",
++  "Best for this {PC}": "最适合这台 {PC}",
++  "The {size} are shared by all {n} models and downloaded once": "这 {size} 由全部 {n} 个模型共用，只需下载一次",
++  "Fewer versions": "收起版本",
++  "Understands pictures": "可理解图片",
++  "Downloads in the last 30 days": "近 30 天下载量",
++  "No model found": "未找到模型",
++  "Try a shorter word, like Qwen or Gemma.": "试试更短的关键词，如 Qwen 或 Gemma。",
++  "Show more": "显示更多",
++  "All versions, grouped by the PCs they run on. This {PC}: {vram} GB graphics + {ram} GB RAM.": "按可运行的电脑配置分组显示全部版本。这台 {PC}：{vram} GB 显存 + {ram} GB 内存。",
++  "Versions of {repo} that run here": "{repo} 可在此运行的版本",
++  "Fits this {PC}": "适配这台 {PC}",
++  "{n} models": "{n} 个模型",
++  "the other model": "另一个模型",
++  "Not enough memory for both": "内存不足，无法同时加载",
++  "Not enough graphics memory for both": "显存不足，无法同时加载",
++  "{model} does not fit next to {loaded}": "{model} 无法与 {loaded} 同时加载",
++  "With all of them loaded, parts are read from the drive, so they get slow.": "全部加载时，部分内容需从硬盘读取，速度会变慢。",
++  "With both loaded, parts are read from the drive, so both get slow.": "同时加载两个模型时，部分内容需从硬盘读取，两者都会变慢。",
++  "Load it anyway": "仍然加载",
++  "Load both anyway": "仍然全部加载",
++  "Switch to {model}": "切换到 {model}",
++  "Always switch, do not ask again": "总是切换，不再询问",
++  "Next to {loaded} it runs at about {together} tok/s, alone at about {alone}.": "与 {loaded} 同时运行时约 {together} tok/s，单独运行约 {alone} tok/s。",
++  "Experts used for each word": "每个词使用的专家数",
++  "Context in tokens": "上下文长度（tokens）",
++  "Can think before it answers": "回答前可先思考",
++  "Size on your drive": "占用磁盘空间",
++  "Expected speed": "预计速度",
++  "Mixture of experts: only a few parts work on each word": "混合专家：每个词只激活其中一小部分",
++  "Dense: the whole model works on each word": "稠密模型：每个词都会动用整个模型",
++  "The whole brain lights up": "整个大脑都会点亮",
++  "Must fit on GPU to be fast": "必须放入显卡才能快速运行",
++  "Mixture of experts": "混合专家模型",
++  "Example: Qwen 4": "示例：Qwen 4",
++  "Example: Qwen 3.8": "示例：Qwen 3.8",
++  "Small part of the brain lights up": "只有一小部分大脑点亮",
++  "Fast without fitting on GPU": "无需完全放入显卡也能快速运行",
++  "Two kinds of models": "两类模型",
++  "This file could not be read.": "无法读取此文件。",
++  "Your model": "你的模型",
++  "your file": "你的文件",
++  "Import your own model": "导入自己的模型",
++  "GGUF file. It stays where it is.": "GGUF 文件，保留在原位置。",
++  "Choose file": "选择文件",
++  "A chat model writes an animation": "由对话模型编写动画",
++  "Real video": "真实视频",
++  "A video model films it, with sound": "由视频模型拍摄，带声音",
++  "Making the frames": "正在生成画面帧",
++  "Turning it into pixels": "正在渲染像素",
++  "Saving the MP4": "正在保存 MP4",
++  "Describe the video: who, what happens, where, the sound": "描述视频：人物、情节、场景、声音",
++  "Downloading the video model": "正在下载视频模型",
++  "Download the video model to start": "先下载视频模型即可开始",
++  "{name}, {size}. Saved on this {PC}.": "{name}，{size}，已保存在这台 {PC} 上。",
++  "with sound": "带声音",
++  "Open in player": "在播放器中打开",
++  "Edit prompt": "编辑提示词",
++  "Another one": "再来一个",
++  "What should we film?": "想拍什么？",
++  "The chat is busy. Videos start when it is free.": "对话正忙，空闲后会开始生成视频。",
++  "{name} running privately on your {PC}": "{name} 正在你的 {PC} 上私密运行",
++  "about {n} min left": "剩余约 {n} 分钟",
++  "about {h} h {m} min left": "剩余约 {h} 小时 {m} 分钟",
++  "More models": "更多模型",
++  "{name}, {bits}, {size}. Saved on this {PC}.": "{name}，{bits}，{size}，已保存在这台 {PC} 上。",
++  "System default microphone": "系统默认麦克风",
++  "Voices {n}%": "配音模型 {n}%",
++  "Download · {size}": "下载 · {size}",
++  "Checking the files on your drive… {done} of {total}": "正在校验硬盘上的文件… {done} / {total}",
++  "Paused at {done} of {total}": "已暂停 · {done} / {total}",
++  "Up to {n} skills can be on at once. Turn one off first.": "最多可同时启用 {n} 个技能，请先关闭一个。",
++  "Skills: {n} on": "技能：已启用 {n} 个",
++  "Removed {name}. The file you imported is still where it was.": "已移除 {name}，你导入的文件仍保留在原处。",
++  "Nothing matches “{query}”.": "没有匹配“{query}”的内容。",
++  "{file} ({index} of {total})": "{file}（第 {index} 个，共 {total} 个）",
++  "Enter your PIN to open your chats and bots.": "输入 PIN 码以打开你的对话和机器人。",
++  "Chats and bots are encrypted with AES-256 using a key made from your PIN. Three wrong PINs erase everything.": "对话和机器人数据使用 AES-256 加密，密钥由你的 PIN 码生成。连续输错三次将抹除全部数据。",
++  "This deletes all downloaded models, every chat and job, the agent browser profile with its logins, your settings and all caches from this {PC}. LocalMaxxer then restarts like new. Files made by AI models in your folders stay. This cannot be undone.": "这将删除这台 {PC} 上所有已下载模型、全部对话和任务、带登录信息的智能体浏览器配置、你的设置及所有缓存。随后 LocalMaxxer 将像新安装一样重启。AI 模型在你文件夹中生成的文件会保留。此操作无法撤销。",
++  "New update available, version {version}": "有新的更新可用：版本 {version}",
++  "You have {version}": "当前版本 {version}",
++  "Search chats, bots and cycles": "搜索对话、机器人和循环",
++  "Nothing matches “{query}”": "没有匹配“{query}”的内容",
++  "Planning the film": "规划影片",
++  "Allow the AI to {action}?": "允许 AI {action}？",
++  "searched the web for “{query}”": "搜索了“{query}”",
++  "looked through {n} files": "查看了 {n} 个文件",
++  "ran {n} commands": "运行了 {n} 条命令",
++  "loaded {n} skills": "加载了 {n} 个技能",
++  "{n} steps": "{n} 个步骤",
++  "made a video": "制作了一个视频",
++  "{n} pages": "{n} 个页面",
++  "of {size} GB": "共 {size} GB",
++  "{size} GB RAM · {speed}": "{size} GB 内存 · {speed}",
++  "Turn off. The engine restarts.": "关闭，引擎将重启。",
++  "Turn on. The engine restarts.": "开启，引擎将重启。",
++  "{model} is offloaded and loads again.": "{model} 将卸载，下次使用时重新加载。",
++  "Turn off. {model} is offloaded and loads again.": "关闭。{model} 将卸载，下次使用时重新加载。",
++  "Turn on. {model} is offloaded and loads again.": "开启。{model} 将卸载，下次使用时重新加载。",
++  "New cycle": "新建循环",
++  "Hide": "收起",
++  "Show": "展开",
++  "Thinks": "可思考",
++  "Vision": "可看图",
++  "Parameters": "参数量",
++  "8 of 256": "8 / 256",
++  "10 of 512": "10 / 512",
++  "6 of 384": "6 / 384",
++  "4 of 32": "4 / 32",
++  "optional": "可选",
++  "You need an image model for this.": "此功能需要图像模型。",
++  "You need a video model for this.": "此功能需要视频模型。",
++  "Choose an image model": "选择图像模型",
++  "Choose a video model": "选择视频模型",
++  "Download the voices that read your videos out loud ({size})": "下载为视频朗读的配音模型（{size}）",
++  "{n} s": "{n} 秒",
++  "{name} ({bits} Bit)": "{name}（{bits}-bit）",
++  "{ctx} context": "{ctx} 上下文",
++  "{label} · {ctx} context": "{label} · {ctx} 上下文",
++  "{label} · {ctx} context · Turbo on": "{label} · {ctx} 上下文 · Turbo 已开启",
++  "Search ({keys})": "搜索（{keys}）",
++  "Hide sidebar ({keys})": "隐藏侧栏（{keys}）",
++  "Show sidebar ({keys})": "显示侧栏（{keys}）",
++  "{name}, late night maxxing": "{name}，夜深了，继续加油",
++  "{name}, night owl maxxing": "{name}，夜猫子认真营业中",
++  "{name}, burning the midnight oil?": "{name}，还在挑灯夜战？",
++  "{name}, early coffee maxxing": "{name}，早咖啡续命中",
++  "{name}, rise and maxx": "{name}，起床干活啦",
++  "{name}, early bird maxxing": "{name}，早起的鸟儿有虫吃",
++  "{name}, ready for some local maxxing?": "{name}，准备好本地开跑了吗？",
++  "{name}, morning maxxing": "{name}，早安，开跑！",
++  "{name}, fresh brain, fresh maxxing": "{name}，脑子清醒，效率拉满",
++  "{name}, afternoon maxxing": "{name}，下午也要加油",
++  "{name}, midday maxxing": "{name}，午间冲刺",
++  "{name}, evening maxxing": "{name}，晚间开启",
++  "{name}, after-hours maxxing": "{name}，下班后继续加把劲",
++  "{name}, one more prompt?": "{name}，再来一条提示词？",
++  "{name}, night shift maxxing": "{name}，夜班模式启动",
++  "Your {PC}": "你的 {PC}",
++  "{total} GB ({free} free)": "{total} GB（可用 {free} GB）",
++  "{kernel} expert kernels on {n} performance cores": "{kernel} 专家内核，运行于 {n} 个性能核",
++  "This {PC}": "这台 {PC}",
++  "128 GB RAM or more": "128 GB 内存及以上",
++  "{size} GB download · partly from the SSD, slower": "{size} GB 下载 · 部分从 SSD 读取，速度较慢",
++  "Offload all {n} models": "卸载全部 {n} 个模型",
++  "Vulkan · FP16 kernels": "Vulkan · FP16 内核",
++  "Vulkan · matrix cores + int8 dot product": "Vulkan · 矩阵核心 + int8 点积",
++  "Vulkan · int8 dot-product kernels (no matrix cores)": "Vulkan · int8 点积内核（无矩阵核心）",
++  "Unknown": "未知",
++  "{size} GB {type}-{speed} · {n} sticks": "{size} GB {type}-{speed} · {n} 根内存条",
++  "{size} GB {type}-{speed} · {n} stick": "{size} GB {type}-{speed} · {n} 根内存条",
++  "{size} GB {type} · {n} sticks": "{size} GB {type} · {n} 根内存条",
++  "{size} GB {type} · {n} stick": "{size} GB {type} · {n} 根内存条",
++  "{size} GB · {n} sticks": "{size} GB · {n} 根内存条",
++  "{size} GB · {n} stick": "{size} GB · {n} 根内存条",
++  "CPU-only PC · {ram}GB RAM": "仅 CPU 电脑 · {ram}GB 内存",
++  "{gpu} GPU · {ram}GB RAM": "{gpu} GPU · {ram}GB 内存",
++  "{brand} · {ram}GB unified memory": "{brand} · {ram}GB 统一内存",
++  "Narrow GPU link": "GPU 链路带宽较低",
++  "Your GPU uploads at ~{speed} GB/s (typical of PCIe 3.0 x8). Chat speed is mostly unaffected, but pasting long documents loads slower.": "GPU 上传速度约为 {speed} GB/s（PCIe 3.0 x8 的典型水平）。对话速度基本不受影响，但粘贴长文档时加载会慢一些。",
++  "RAM is the speed limit": "内存速度是瓶颈",
++  "Measured RAM read speed is ~{speed} GB/s. On 8GB GPUs, token speed scales almost directly with RAM speed — enabling XMP/DOCP in BIOS can help.": "实测内存读取速度约为 {speed} GB/s。在 8GB 显卡上，生成速度几乎与内存速度成正比——在 BIOS 中开启 XMP/DOCP 会有所帮助。",
++  "Mismatched RAM sticks": "内存条规格不一致",
++  "Your memory sticks are different sizes, so part of your RAM runs in single-channel mode at half speed.": "你的内存条容量不同，因此部分内存会以单通道模式半速运行。",
++  "Less than 16GB RAM": "内存不足 16GB",
++  "Only the smallest packs fit. Close other apps before chatting.": "只能运行最小的模型包。对话前请关闭其他应用。",
++  "VRAM in use by other apps": "其他应用占用了显存",
++  "About {others}GB of VRAM is taken by Windows and open apps. Closing games or GPU-heavy apps frees more room for experts.": "Windows 和已打开的应用占用了约 {others}GB 显存。关闭游戏或占用 GPU 较多的应用，可以给专家缓存腾出更多空间。",
++  "No matrix cores on this GPU": "此 GPU 没有矩阵核心",
++  "Your Radeon has no matrix units, so LocalMaxxer uses its fast int8 dot-product path instead (and ignores the driver's emulated matrix mode).": "你的 Radeon 没有矩阵单元，因此 LocalMaxxer 会改用快速的 int8 点积路径（并忽略驱动的模拟矩阵模式）。",
++  "NVIDIA GPU": "NVIDIA GPU",
++  "Running on Vulkan today; the CUDA fast path arrives in a later phase.": "目前通过 Vulkan 运行；CUDA 快速路径将在后续阶段提供。",
++  "Newest Qwen. Best open model under 150B on the AA index. Text, code and agents.": "最新的 Qwen，AA 榜单上 150B 以下最强的开源模型。支持文本、代码和智能体任务。",
++  "Qwen 4 without refusals.": "不拒绝回答的 Qwen 4。",
++  "95B mixture of experts from Mistral AI.": "来自 Mistral AI 的 95B 混合专家模型。",
++  "Dense 30B model from Meta.": "来自 Meta 的 30B 稠密模型。",
++  "Tiny and very fast. Fits small PCs, best for quick everyday tasks.": "小巧且速度极快，适合小配置电脑，最宜处理日常快速任务。",
++  "DeepSeek V4.1 Flash, running on a normal PC.": "DeepSeek V4.1 Flash，可在普通电脑上运行。",
++  "loaded the skill {skill}": "加载了技能 {skill}",
++  "Message {model}": "给 {model} 发消息",
++  "No chats match “{query}”": "没有匹配“{query}”的对话",
++  "{model} cannot see images": "{model} 无法查看图片",
++  "The voice model download stopped: {reason}. Trying again.": "语音模型下载中断：{reason}，正在重试。",
++  "The voice model is still downloading.{note}": "语音模型仍在下载中。{note}",
++  "Voice typing failed: {error}": "语音输入失败：{error}",
++  "Thought for {secs} s": "已思考 {secs} 秒",
++  "first token {ms} ms": "首 token {ms} ms",
++  "{model} cannot make videos. Switch to Qwen 4 in the model picker.": "{model} 无法制作视频，请在模型选择器中切换到 Qwen 4。",
++  "running in the background · {what}": "后台运行中 · {what}",
++  "Models run on your {PC}, and your chats stay there.": "模型在你的 {PC} 上运行，对话也只留在本机。",
++  "Getting to know your {PC}": "正在了解你的 {PC}",
++  "Scan failed: {error}": "扫描失败：{error}",
++  "Could not reach Hugging Face: {error}": "无法连接 Hugging Face：{error}",
++  "Searched the web for “{query}”": "在网上搜索了“{query}”",
++  "Read {target}": "读取了 {target}",
++  "Opened dropdown {ref}": "打开了 {ref}",
++  "Choose a GGUF file": "选择 GGUF 文件",
++  "GGUF models": "GGUF 模型",
++  "Choose the folder the agent works in": "选择 AI 智能体工作的文件夹",
++  "Add files to the chat": "向对话添加文件",
++  "Skill files": "技能文件",
++  "Choose a folder for model files": "选择模型文件文件夹",
++  "Video not found": "未找到视频",
++  "Video not rendered": "视频渲染失败",
++  "Page timed out": "页面超时",
++  "Browser error": "浏览器错误",
++  "File error": "文件错误",
++  "574 MB · most accurate, slower on CPU": "574 MB · 最准确，CPU 上较慢",
++  "Turbo drafter": "Turbo 草稿模型",
++  "790 MB · speculative drafter (DFlash2)": "790 MB · 推测式草稿模型（DFlash2）",
++  "Compact 2-bit, first version": "紧凑型 2-bit，首个版本",
++  "Image model · 4-bit": "图像模型 · 4-bit",
++  "Image model · 8-bit": "图像模型 · 8-bit",
++  "Prompt reader": "提示词读取器",
++  "Image decoder": "图像解码器",
++  "676 MB · turns the result into pixels": "676 MB · 将结果转换为像素",
++  "335 MB · turns the result into pixels": "335 MB · 将结果转换为像素",
++  "336 MB · turns the result into pixels": "336 MB · 将结果转换为像素",
++  "Video model": "视频模型",
++  "Video prompt reader": "视频提示词读取器",
++  "Prompt words": "提示词",
++  "Video prompt words": "视频提示词",
++  "Video and sound decoder": "视频与声音解码器",
++  "Video decoder": "视频解码器",
++  "Narrator voices": "旁白配音",
++  "340 MB · US and UK, male and female, for videos": "340 MB · 美式与英式、男声与女声，用于视频",
++  "614 MB · lets the model see pictures": "614 MB · 让模型能够查看图片",
++  "Q4_K_M from LiquidAI · 5.2 GB": "来自 LiquidAI 的 Q4_K_M · 5.2 GB",
++  "Q4_K_M from AtomicChat": "来自 AtomicChat 的 Q4_K_M",
++  "IQ2_XXS from AtomicChat, made for 16 GB RAM": "来自 AtomicChat 的 IQ2_XXS，适合 16 GB 内存",
++  "Q5_K_M from AtomicChat, made for 32 GB RAM": "来自 AtomicChat 的 Q5_K_M，适合 32 GB 内存",
++  "Q8_0 from AtomicChat, made for 64 GB RAM": "来自 AtomicChat 的 Q8_0，适合 64 GB 内存",
++  "UD-IQ2_XXS from Unsloth, made for 16 GB RAM": "来自 Unsloth 的 UD-IQ2_XXS，适合 16 GB 内存",
++  "UD-Q3_K_XL from Unsloth, made for 24 GB RAM": "来自 Unsloth 的 UD-Q3_K_XL，适合 24 GB 内存",
++  "UD-Q4_K_XL from Unsloth, made for 32 GB RAM": "来自 Unsloth 的 UD-Q4_K_XL，适合 32 GB 内存",
++  "UD-Q5_K_M from Unsloth, made for 32 GB RAM": "来自 Unsloth 的 UD-Q5_K_M，适合 32 GB 内存",
++  "Q8_0 from ggml-org, made for 64 GB RAM": "来自 ggml-org 的 Q8_0，适合 64 GB 内存",
++  "Q4_K_M from ggml-org": "来自 ggml-org 的 Q4_K_M",
++  "UD-IQ2_XXS from Unsloth": "来自 Unsloth 的 UD-IQ2_XXS",
++  "UD-Q4_K_XL from Unsloth": "来自 Unsloth 的 UD-Q4_K_XL",
++  "UD-IQ3_XXS from Unsloth": "来自 Unsloth 的 UD-IQ3_XXS",
++  "Q8_0 from Unsloth": "来自 Unsloth 的 Q8_0",
++  "UD-IQ1_S from Unsloth": "来自 Unsloth 的 UD-IQ1_S",
++  "Full precision (F32)": "完整精度（F32）",
++  "Original weights (BF16)": "原始权重（BF16）",
++  "Original weights (F16)": "原始权重（F16）",
++  "Could not read {repo}": "无法读取 {repo}",
++  "Could not read the model header ({status})": "无法读取模型头信息（{status}）",
++  "The model header is too large to check": "模型头信息过大，无法检查",
++  "{size} · lets the model see pictures": "{size} · 让模型能够查看图片",
++  "The download stopped by itself. Press Try again to go on where it left off.": "下载自行中断。按“重试”可从断点继续。",
++  "Some files are still in use. Turn the model off, then try again.": "部分文件仍被占用。请先关闭模型，然后重试。",
++  "Not enough disk space. This needs {need} GB free and the drive has {free} GB.": "磁盘空间不足：需要 {need} GB 可用空间，而磁盘只有 {free} GB。",
++  "The file is not where it was, or it was changed.": "文件已不在原位置，或已被修改。",
++  "This model was not found on Hugging Face. It may be private or removed.": "在 Hugging Face 上找不到此模型，它可能是私有模型或已被移除。",
++  "This model asks for an account on Hugging Face, so it cannot be downloaded here.": "此模型需要 Hugging Face 账号才能访问，因此无法在此下载。",
++  "Hugging Face asks to slow down. Try again in a few minutes.": "Hugging Face 请求降低频率，请几分钟后重试。",
++  "Hugging Face answered with an error ({status}). Try again in a moment.": "Hugging Face 返回错误（{status}），请稍后重试。",
++  "This model has no version yet that runs on a normal computer (GGUF).": "此模型尚无可在普通电脑上运行的版本（GGUF）。",
++  "This link does not point to a model on Hugging Face.": "此链接不是 Hugging Face 上的模型链接。",
++  "Hugging Face cannot be reached. Check your internet connection.": "无法连接 Hugging Face，请检查网络连接。",
++  "This page holds no version that runs here (GGUF).": "此页面没有可在此运行的版本（GGUF）。",
++  "These files use a number format that does not run here yet.": "这些文件使用的数值格式暂不支持在此运行。",
++  "The model could not be checked.": "无法检查此模型。",
++  "My model": "我的模型",
++  "{name} is not a GGUF file, or it is damaged.": "{name} 不是 GGUF 文件，或文件已损坏。",
++  "This file is already in use.": "此文件正在使用中。",
++  "This kind of model does not run here yet.": "此类模型暂不支持在此运行。",
++  "Your file": "你的文件",
++  "This file uses a number format that does not run here yet.": "此文件使用的数值格式暂不支持在此运行。",
++  "This file is not complete.": "此文件不完整。",
++  "Folders cannot be attached": "无法添加文件夹",
++  "Image is larger than 25 MB": "图片大于 25 MB",
++  "Too large to read (over 64 MB)": "文件过大，无法读取（超过 64 MB）",
++  "No readable text found in this file": "此文件中未找到可读文本",
++  "This file is not a GGUF model.": "此文件不是 GGUF 模型。",
++  "This page holds no {kind} model file that runs here (GGUF).": "此页面没有可在此运行的{kind}模型文件（GGUF）。",
++  "This image model is built in a way that does not run here yet. Models based on Qwen-Image-2.1, Z-Image and FLUX.2 klein 4B do.": "此图像模型的构建方式暂不支持在此运行。基于 Qwen-Image-2.1、Z-Image 和 FLUX.2 klein 4B 的模型可以运行。",
++  "This video model is built in a way that does not run here yet. Models based on MiniMax H3 and Wan 2.2 5B do.": "此视频模型的构建方式暂不支持在此运行。基于 MiniMax H3 和 Wan 2.2 5B 的模型可以运行。",
++  "The update source is not set up yet.": "更新源尚未配置。",
++  "No releases published yet.": "尚未发布任何版本。",
++  "GitHub answered {status}.": "GitHub 返回了 {status}。",
++  "Could not reach GitHub: {error}": "无法连接 GitHub：{error}",
++  "This copy cannot update itself. Run the installer again.": "此副本无法自行更新，请重新运行安装程序。",
++  "Nothing to install.": "没有可安装的更新。",
++  "The update did not come from GitHub.": "此更新并非来自 GitHub。",
++  "Download failed ({status}).": "下载失败（{status}）。",
++  "The download was incomplete.": "下载不完整。",
++  "The program was closed, so its window is gone. Start it again, then open the same address.": "程序已关闭，窗口已不存在。请重新启动程序，然后再次打开同一地址。",
++  "The window of the program did not answer.": "程序窗口没有响应。",
++  "The window of the program stopped responding.": "程序窗口已停止响应。",
++  "The script failed.": "脚本执行失败。"
++}

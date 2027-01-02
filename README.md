@@ -10,6 +10,8 @@ LocalMaxxer 是由 Rust + Vulkan 引擎驱动的本地大模型桌面应用（[�
 
 > 搜索关键词：LocalMaxxer 汉化、LocalMaxxer 中文补丁、LocalMaxxer 简体中文、LocalMaxxer 中文语言包、LocalMaxxer Chinese patch、LocalMaxxer zh-CN localization。适用于 Windows 10 / 11。
 
+> **LocalMaxxer 0.4 原生 i18n 汉化**：已将 0.4.0 的简体中文语言资源（`zh-CN.json`，1243 条）与最小接入补丁整理在 [`v0.4/`](v0.4/README.md)。0.4 目前没有运行时覆盖式安装脚本，需将补丁应用到 0.4.0 源码后自行构建，详见 [v0.4/README.md](v0.4/README.md)。
+
 ## 下载与安装
 
 ### 方式一：一键安装（推荐）
@@ -165,3 +167,4 @@ LocalMaxxer-zh-CN/
 ## 更新日志
 
 - **v0.3.0**（2026-12-29）：首个版本，适配 LocalMaxxer 0.3.0（Windows）；覆盖安装 / 卸载脚本、引导、设置、对话、视频 / 图像 / 任务、技能面板、PIN 弹窗与更新提示。
+- **v0.4.0 资源**（2027-01-03）：新增 [`v0.4/`](v0.4/README.md)：原生 i18n 语言资源 `zh-CN.json`（1243 条）+ 最小接入补丁 `i18n-zh-CN.patch` + 本机实测报告；覆盖 MaxxBot / 机器人 / 循环、设置、模型库、图像 / 视频 / 配音、引导页与原生对话框等，沿用 0.3 术语（716 条不变或改写、467 条新增、146 条废弃丢弃），已在 Windows 上完成编译与界面实测。
