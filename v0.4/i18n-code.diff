@@ -1,0 +1,452 @@
+diff --git a/.gitignore b/.gitignore
+index e79d609..02cf5b2 100644
+--- a/.gitignore
++++ b/.gitignore
+@@ -7,6 +7,7 @@ release/
+ !engine/assets/*.gguf
+ *.log
+ app/ui/js/
++app/ui/i18n/
+ engine/vendor/
+ engine/.cargo/
+ models/
+diff --git a/app/package.json b/app/package.json
+index a83b31a..f4d3466 100644
+--- a/app/package.json
++++ b/app/package.json
+@@ -10,7 +10,8 @@
+   "main": "dist/main/main.js",
+   "desktopName": "localmaxxer.desktop",
+   "scripts": {
+-    "build": "tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json",
++    "build": "node scripts/copy-locales.mjs && tsc -p tsconfig.main.json && tsc -p tsconfig.renderer.json",
++    "copy:locales": "node scripts/copy-locales.mjs",
+     "typecheck": "tsc -p tsconfig.main.json --noEmit && tsc -p tsconfig.renderer.json --noEmit"
+   },
+   "devDependencies": {
+diff --git a/app/scripts/copy-locales.mjs b/app/scripts/copy-locales.mjs
+new file mode 100644
+index 0000000..32e3e15
+--- /dev/null
++++ b/app/scripts/copy-locales.mjs
+@@ -0,0 +1,22 @@
++// 把仓库根目录 i18n/locales/*.json 复制到 app/ui/i18n/（随 app/ui 一起打包，无需修改各平台打包脚本）。
++// 源文件是唯一事实来源；ui/i18n 是构建产物（已在 .gitignore 中忽略）。
++import { cpSync, existsSync, mkdirSync, readdirSync, rmSync } from 'node:fs';
++import { dirname, join } from 'node:path';
++import { fileURLToPath } from 'node:url';
++
++const appDir = join(dirname(fileURLToPath(import.meta.url)), '..');
++const src = join(appDir, '..', 'i18n', 'locales');
++const dst = join(appDir, 'ui', 'i18n');
++if (!existsSync(src)) {
++  console.warn(`[i18n] locale directory not found: ${src}`);
++  process.exit(0);
++}
++rmSync(dst, { recursive: true, force: true });
++mkdirSync(dst, { recursive: true });
++let n = 0;
++for (const f of readdirSync(src)) {
++  if (!f.endsWith('.json')) continue;
++  cpSync(join(src, f), join(dst, f));
++  n += 1;
++}
++console.log(`[i18n] copied ${n} locale file(s) to ui/i18n`);
+diff --git a/app/src/main/main.ts b/app/src/main/main.ts
+index ac64580..c4b2014 100644
+--- a/app/src/main/main.ts
++++ b/app/src/main/main.ts
+@@ -25,6 +25,9 @@ import { VideoMaker, VideoToolResult } from './video';
+ runPendingWipe();
+ 
+ const UI_ROOT = path.resolve(__dirname, '..', '..', 'ui');
++const I18N_DIR = path.join(UI_ROOT, 'i18n');
++let uiStrings: Record<string, string> = {};
++const tr = (text: string): string => uiStrings[text] ?? text;
+ const BAR_HEIGHT = 39;
+ const isColor = (c: unknown): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
+ const themeColors = (): { bar: string; symbols: string; back: string } => {
+@@ -305,14 +308,14 @@ async function runVideoTool(m: { id: string; call: string; args?: Record<string,
+       let p = path.resolve(ws, arg);
+       if (!fsSync.existsSync(p)) p = path.resolve(videosDir(), path.basename(arg));
+       const url = videoMaker.mediaUrl(ORIGIN, p);
+-      r = url ? { ok: true, text: `Opened ${path.basename(p)} in the player.`, title: `Opened ${path.basename(p)}`, path: p } : { ok: false, text: `${path.basename(p) || 'That'} is not a video file that exists. Render the script first.`, title: 'Video not found' };
++      r = url ? { ok: true, text: `Opened ${path.basename(p)} in the player.`, title: `Opened ${path.basename(p)}`, path: p } : { ok: false, text: `${path.basename(p) || 'That'} is not a video file that exists. Render the script first.`, title: tr('Video not found') };
+       if (url) toUI({ type: 'video_open', id: m.id, path: p, url });
+     } else {
+       r = await videoMaker.render(String(a.path ?? a.script ?? ''), ws, (pct) => toUI({ type: 'video_progress', id: m.id, call: m.call, pct }), inProjects ? videosDir() : undefined, { size: FORMAT_SIZES[videoPrefs.fmt], format: videoPrefs.fmt, voice: videoPrefs.voice, sound: videoPrefs.sound !== 'off', length: videoPrefs.len === 'auto' ? undefined : Number(videoPrefs.len) });
+       if (r.ok && r.video) toUI({ type: 'video_done', id: m.id, call: m.call, video: r.video, url: videoMaker.mediaUrl(ORIGIN, r.video.path), thumbUrl: r.video.thumb ? videoMaker.mediaUrl(ORIGIN, r.video.thumb) : null });
+     }
+   } catch (e) {
+-    r = { ok: false, text: `Rendering failed: ${e instanceof Error ? e.message : String(e)}`, title: 'Video not rendered' };
++    r = { ok: false, text: `Rendering failed: ${e instanceof Error ? e.message : String(e)}`, title: tr('Video not rendered') };
+   }
+   engine?.send({ type: 'tool_output', id: m.id, call: m.call, ok: r.ok, text: r.text, title: r.title, model: r.model, path: r.path, added: 0, removed: 0, shots: r.shots });
+ }
+@@ -399,11 +402,11 @@ async function runBrowserTool(m: { id: string; call: string; name: string; args?
+       const limit = String(args.action ?? '').toLowerCase() === 'download' ? 150_000 : 60_000;
+       r = await Promise.race([
+         browserOf(owners.get(m.id) ?? '').run(args, { workspace: m.workspace, focus: m.focus }),
+-        new Promise<DocResult>((resolve) => setTimeout(() => resolve({ ok: false, text: 'The page took too long and was skipped. Try another page or answer with what you have.', title: 'Page timed out' }), limit)),
++        new Promise<DocResult>((resolve) => setTimeout(() => resolve({ ok: false, text: 'The page took too long and was skipped. Try another page or answer with what you have.', title: tr('Page timed out') }), limit)),
+       ]);
+     }
+   } catch (e) {
+-    r = { ok: false, text: e instanceof Error ? e.message : String(e), title: m.name === 'browser' ? 'Browser error' : 'File error' };
++    r = { ok: false, text: e instanceof Error ? e.message : String(e), title: tr(m.name === 'browser' ? 'Browser error' : 'File error') };
+   }
+   engine?.send({ type: 'tool_output', id: m.id, call: m.call, ok: r.ok, text: r.text, title: r.title, model: r.model, path: r.path, added: r.added ?? 0, removed: r.removed ?? 0 });
+ }
+@@ -664,6 +667,30 @@ if (!gotLock) {
+     videoMaker.init();
+     ipcMain.handle('lmx:mediaUrl', (e, p: unknown) => (fromOurUI(e.senderFrame?.url) && typeof p === 'string' ? videoMaker.mediaUrl(ORIGIN, p) : null));
+     ipcMain.handle('lmx:existing', (e, list: unknown) => (fromOurUI(e.senderFrame?.url) && Array.isArray(list) ? list.filter((p): p is string => typeof p === 'string' && fsSync.existsSync(p)) : []));
++    ipcMain.handle('lmx:i18n', async (e, code: unknown) => {
++      if (!fromOurUI(e.senderFrame?.url)) return null;
++      let languages: Record<string, string> = { en: 'English' };
++      try {
++        const raw = JSON.parse(await fs.readFile(path.join(I18N_DIR, 'languages.json'), 'utf8')) as unknown;
++        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
++          const list: Record<string, string> = {};
++          for (const [k, v] of Object.entries(raw)) if (/^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{2,8})*$/.test(k) && typeof v === 'string') list[k] = v;
++          if (Object.keys(list).length) languages = list;
++        }
++      } catch {
++      }
++      const want = typeof code === 'string' && code in languages ? code : 'en';
++      const strings: Record<string, string> = {};
++      if (want !== 'en') {
++        try {
++          const raw = JSON.parse(await fs.readFile(path.join(I18N_DIR, `${want}.json`), 'utf8')) as unknown;
++          if (raw && typeof raw === 'object' && !Array.isArray(raw)) for (const [k, v] of Object.entries(raw)) if (typeof v === 'string') strings[k] = v;
++        } catch {
++        }
++      }
++      uiStrings = strings;
++      return { languages, locale: want, strings };
++    });
+     ipcMain.handle('lmx:videosDir', (e) => (fromOurUI(e.senderFrame?.url) ? videosDir() : null));
+ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+   if (!fromOurUI(e.senderFrame?.url) || !p || typeof p !== 'object') return false;
+@@ -915,7 +942,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+       let p = typeof file === 'string' && file ? file : '';
+       if (!p) {
+-        const r = await dialog.showOpenDialog(win, { title: 'Choose a GGUF file', filters: [{ name: 'GGUF models', extensions: ['gguf'] }], properties: ['openFile'] });
++        const r = await dialog.showOpenDialog(win, { title: tr('Choose a GGUF file'), filters: [{ name: tr('GGUF models'), extensions: ['gguf'] }], properties: ['openFile'] });
+         if (r.canceled || !r.filePaths[0]) return null;
+         p = r.filePaths[0];
+       }
+@@ -1008,7 +1035,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+ 
+     ipcMain.handle('lmx:chooseWorkspace', async (e) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+-      const r = await dialog.showOpenDialog(win, { title: 'Choose the folder the agent works in', defaultPath: settings.agentWorkspace ?? defaultWorkspace(), properties: ['openDirectory', 'createDirectory'] });
++      const r = await dialog.showOpenDialog(win, { title: tr('Choose the folder the agent works in'), defaultPath: settings.agentWorkspace ?? defaultWorkspace(), properties: ['openDirectory', 'createDirectory'] });
+       if (r.canceled || !r.filePaths[0]) return null;
+       return r.filePaths[0];
+     });
+@@ -1050,7 +1077,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+ 
+     ipcMain.handle('lmx:pickFiles', async (e) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return [];
+-      const r = await dialog.showOpenDialog(win, { title: 'Add files to the chat', properties: ['openFile', 'multiSelections'] });
++      const r = await dialog.showOpenDialog(win, { title: tr('Add files to the chat'), properties: ['openFile', 'multiSelections'] });
+       if (r.canceled) return [];
+       return r.filePaths.slice(0, 20).map(readAttachment);
+     });
+@@ -1095,7 +1122,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+     ipcMain.handle('lmx:skills', (e) => (fromOurUI(e.senderFrame?.url) ? skills.list() : null));
+   ipcMain.handle('lmx:skillPick', async (e) => {
+     if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+-    const r = await dialog.showOpenDialog(win, { title: 'Choose a skill file', filters: [{ name: 'Skill files', extensions: ['md', 'markdown', 'mdx', 'txt'] }], properties: ['openFile', 'multiSelections'] });
++    const r = await dialog.showOpenDialog(win, { title: tr('Choose a skill file'), filters: [{ name: tr('Skill files'), extensions: ['md', 'markdown', 'mdx', 'txt'] }], properties: ['openFile', 'multiSelections'] });
+     return r.canceled ? null : r.filePaths.slice(0, 20);
+   });
+   ipcMain.handle('lmx:skillImport', (e, p: unknown) => (fromOurUI(e.senderFrame?.url) && typeof p === 'string' ? skills.add(p) : null));
+@@ -1320,7 +1347,7 @@ ipcMain.handle('lmx:videoPrefs', (e, p: unknown) => {
+ 
+     ipcMain.handle('lmx:chooseModelsDir', async (e) => {
+       if (!fromOurUI(e.senderFrame?.url) || !win) return null;
+-      const r = await dialog.showOpenDialog(win, { title: 'Choose a folder for model files', defaultPath: modelsDir(), properties: ['openDirectory', 'createDirectory'] });
++      const r = await dialog.showOpenDialog(win, { title: tr('Choose a folder for model files'), defaultPath: modelsDir(), properties: ['openDirectory', 'createDirectory'] });
+       if (r.canceled || !r.filePaths[0] || path.resolve(r.filePaths[0]) === path.resolve(modelsDir())) return { dir: modelsDir(), error: null };
+       downloads.pauseAll();
+       for (let i = 0; i < 80 && downloads.busy(); i++) await new Promise((done) => setTimeout(done, 100));
+diff --git a/app/src/main/preload.ts b/app/src/main/preload.ts
+index 143363e..beed570 100644
+--- a/app/src/main/preload.ts
++++ b/app/src/main/preload.ts
+@@ -19,6 +19,7 @@ contextBridge.exposeInMainWorld('lmx', {
+   chooseModelsDir: (): Promise<unknown> => ipcRenderer.invoke('lmx:chooseModelsDir'),
+   reveal: (model: string, variant: string): Promise<boolean> => ipcRenderer.invoke('lmx:reveal', { model, variant }),
+   setTheme: (colors: unknown): Promise<boolean> => ipcRenderer.invoke('lmx:theme', colors),
++  i18n: (code: string): Promise<unknown> => ipcRenderer.invoke('lmx:i18n', code),
+   coverButtons: (on: boolean): Promise<boolean> => ipcRenderer.invoke('lmx:cover', on),
+   copy: (text: string): Promise<boolean> => ipcRenderer.invoke('lmx:copy', text),
+   skills: (): Promise<unknown> => ipcRenderer.invoke('lmx:skills'),
+diff --git a/app/src/renderer/api.ts b/app/src/renderer/api.ts
+index f32be87..fe79881 100644
+--- a/app/src/renderer/api.ts
++++ b/app/src/renderer/api.ts
+@@ -109,6 +109,7 @@ export interface LmxBridge {
+   chooseModelsDir(): Promise<{ dir: string; error: string | null } | null>;
+   reveal(model: string, variant: string): Promise<boolean>;
+   setTheme(colors: { bar: string; symbols: string; back: string }): Promise<boolean>;
++  i18n(code: string): Promise<import('./i18n.js').I18nBundle | null>;
+   coverButtons(on: boolean): Promise<boolean>;
+   copy(text: string): Promise<boolean>;
+   openLink(url: string): Promise<boolean>;
+diff --git a/app/src/renderer/app.ts b/app/src/renderer/app.ts
+index 97b3fad..7907858 100644
+--- a/app/src/renderer/app.ts
++++ b/app/src/renderer/app.ts
+@@ -12,6 +12,7 @@ import { imageName } from './images.js';
+ import { initTips } from './tips.js';
+ import * as store from './store.js';
+ import { applyTheme, effectiveTheme, onTheme, setThemePref } from './theme.js';
++import { initI18n } from './i18n.js';
+ 
+ function titlebar(): HTMLElement {
+   let loaded: string | null = null;
+@@ -128,6 +129,7 @@ function setWindowIcon(): void {
+ }
+ 
+ async function boot(): Promise<void> {
++  await initI18n();
+   const restore = await window.lmx.lsRestore();
+   if (restore) store.restorePlain(restore);
+   applyTheme();
+diff --git a/app/src/renderer/chat.ts b/app/src/renderer/chat.ts
+index eba0177..18f33c4 100644
+--- a/app/src/renderer/chat.ts
++++ b/app/src/renderer/chat.ts
+@@ -36,6 +36,7 @@ import { createMe, nameRow, onName, withName } from './me.js';
+ import { PaletteItem, openPalette } from './palette.js';
+ import { notify, setNotesRight } from './notes.js';
+ import { select } from './select.js';
++import { currentLocale, languageChoices, setLocale } from './i18n.js';
+ import { ThemePref, setThemePref, themePref } from './theme.js';
+ import * as store from './store.js';
+ import { SkillUse, createSkills } from './skills.js';
+@@ -2520,6 +2521,7 @@ export function runMain(root: HTMLElement, ctx: MainCtx, onRescan: () => void):
+       sec('look', 'palette', 'Appearance',
+         h('div', { class: 'card set-card' },
+           setRow('Theme', null, select([{ value: 'dark', label: 'Dark' }, { value: 'light', label: 'Light' }], themePref() === 'light' ? 'light' : 'dark', (v) => setThemePref(v as ThemePref), { cls: 'sel-plain' })),
++          setRow('Interface language', null, select(languageChoices(), currentLocale(), (v) => void setLocale(v), { cls: 'sel-plain', noI18n: true })),
+         ),
+       ),
+       sec('chats', 'chats', 'Chats',
+diff --git a/app/src/renderer/i18n.ts b/app/src/renderer/i18n.ts
+new file mode 100644
+index 0000000..07b3b3d
+--- /dev/null
++++ b/app/src/renderer/i18n.ts
+@@ -0,0 +1,185 @@
++import * as store from './store.js';
++
++// 原生 i18n 最小运行时：
++// 1. 语言包由主进程从 ui/i18n/*.json 读取（源文件：仓库根目录 i18n/locales/，构建时由 scripts/copy-locales.mjs 拷贝）；
++// 2. 对外提供 t(key, vars) 供源码显式调用；
++// 3. 在源码完成全量 t() 改造前，用 DOM 兜底把现有英文界面文本替换为当前语言，AI 输出 / 用户输入 / 代码块不处理。
++//    注意：本文件不包含任何中文文案，全部译文都在 i18n/locales/zh-CN.json 中。
++
++export interface I18nBundle {
++  languages: Record<string, string>;
++  locale: string;
++  strings: Record<string, string>;
++}
++
++const EN = 'en';
++const SKIP_ATTR = '.md, .think-body, .tool-pre, code, pre, [data-no-i18n]';
++const SKIP_TEXT = 'script, style, noscript, code, pre, textarea, select, .md, .think-body, .tool-pre, .composer-input, [data-no-i18n]';
++const ATTRS = ['title', 'placeholder', 'aria-label', 'data-tip'];
++
++let locale = EN;
++let languages: Record<string, string> = { en: 'English' };
++let dict: Record<string, string> = {};
++let patterns: { re: RegExp; keys: string[]; value: string; len: number }[] = [];
++let observer: MutationObserver | null = null;
++let applying = false;
++
++const listeners = new Set<() => void>();
++const textOrigin = new WeakMap<Text, string>();
++const textLast = new WeakMap<Text, string>();
++const attrOrigin = new WeakMap<Element, Map<string, { orig: string; out: string }>>();
++
++function compile(): void {
++  patterns = [];
++  for (const [key, value] of Object.entries(dict)) {
++    if (!/\{[A-Za-z0-9_]+\}/.test(key)) continue;
++    const keys = Array.from(key.matchAll(/\{([A-Za-z0-9_]+)\}/g), (m) => m[1]);
++    const parts = key.split(/\{[A-Za-z0-9_]+\}/).map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
++    patterns.push({ re: new RegExp(`^${parts.join('(.+?)')}$`), keys, value, len: key.length });
++  }
++  // 占位符多者优先；占位符数量相同时，字面量更长（更具体）者优先，避免 "{n} tokens" 抢走 "{size} · lets ... tokens" 之类的长句
++  patterns.sort((a, b) => b.keys.length - a.keys.length || b.len - a.len);
++}
++
++function fill(template: string, keys: string[], found: string[]): string {
++  return template.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => {
++    const i = keys.indexOf(name);
++    return i >= 0 && found[i] !== undefined ? found[i] : whole;
++  });
++}
++
++/** 查词：先精确匹配，再按 {name} 模板匹配 */
++export function lookup(text: string): string | null {
++  if (!text) return null;
++  const exact = dict[text];
++  if (exact !== undefined) return exact;
++  for (const p of patterns) {
++    const m = p.re.exec(text);
++    if (m) return fill(p.value, p.keys, m.slice(1));
++  }
++  return null;
++}
++
++/** 显式翻译接口：t('Bot {step} of {total} is working', { step: 1, total: 3 }) */
++export function t(text: string, vars?: Record<string, string | number>): string {
++  const hit = lookup(text);
++  if (hit !== null) return vars ? fill(hit, Object.keys(vars), Object.values(vars).map(String)) : hit;
++  if (!vars) return text;
++  return text.replace(/\{([A-Za-z0-9_]+)\}/g, (whole, name: string) => (name in vars ? String(vars[name]) : whole));
++}
++
++export function currentLocale(): string {
++  return locale;
++}
++
++/** 语言下拉选项：[{ value: 'en', label: 'English' }, { value: 'zh-CN', label: '简体中文' }] */
++export function languageChoices(): { value: string; label: string }[] {
++  return Object.entries(languages).map(([value, label]) => ({ value, label }));
++}
++
++export function onLocale(cb: () => void): () => void {
++  listeners.add(cb);
++  return () => listeners.delete(cb);
++}
++
++function trText(raw: string): string {
++  const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(raw);
++  if (!m || !m[2]) return raw;
++  const hit = lookup(m[2]);
++  return hit === null ? raw : m[1] + hit + m[3];
++}
++
++function trNode(node: Text): void {
++  if (!node.nodeValue || !node.parentElement) return;
++  if (node.parentElement.closest(SKIP_TEXT)) return;
++  let orig = textOrigin.get(node);
++  if (orig === undefined || textLast.get(node) !== node.nodeValue) {
++    orig = node.nodeValue;
++    textOrigin.set(node, orig);
++  }
++  const next = locale === EN ? orig : trText(orig);
++  if (node.nodeValue !== next) node.nodeValue = next;
++  textLast.set(node, node.nodeValue);
++}
++
++function trAttr(el: Element, name: string): void {
++  if (el.closest(SKIP_ATTR)) return;
++  const cur = el.getAttribute(name);
++  if (cur === null || !cur) return;
++  let map = attrOrigin.get(el);
++  if (!map) {
++    map = new Map();
++    attrOrigin.set(el, map);
++  }
++  let rec = map.get(name);
++  if (!rec || rec.out !== cur) {
++    rec = { orig: cur, out: cur };
++    map.set(name, rec);
++  }
++  const next = locale === EN ? rec.orig : (lookup(rec.orig) ?? rec.orig);
++  if (cur !== next) el.setAttribute(name, next);
++  rec.out = next;
++}
++
++function walk(node: Node): void {
++  if (node.nodeType === Node.TEXT_NODE) {
++    trNode(node as Text);
++    return;
++  }
++  if (node.nodeType === Node.ELEMENT_NODE) {
++    const el = node as Element;
++    for (const a of ATTRS) trAttr(el, a);
++    if (el.matches(SKIP_TEXT)) return;
++  } else if (node.nodeType !== Node.DOCUMENT_FRAGMENT_NODE && node.nodeType !== Node.DOCUMENT_NODE) {
++    return;
++  }
++  for (let c = node.firstChild; c; c = c.nextSibling) walk(c);
++}
++
++function applyAll(): void {
++  applying = true;
++  try {
++    document.documentElement.lang = locale;
++    if (document.body) walk(document.body);
++  } finally {
++    applying = false;
++  }
++  listeners.forEach((cb) => cb());
++}
++
++function observe(): void {
++  if (observer) return;
++  observer = new MutationObserver((muts) => {
++    if (applying || locale === EN) return;
++    applying = true;
++    try {
++      for (const m of muts) {
++        if (m.type === 'characterData') trNode(m.target as Text);
++        else if (m.type === 'attributes' && m.attributeName) trAttr(m.target as Element, m.attributeName);
++        else m.addedNodes.forEach(walk);
++      }
++    } finally {
++      applying = false;
++    }
++  });
++  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ATTRS });
++}
++
++/** 切换语言：写入偏好并立即生效（'en' 为源语言，其余读取 i18n/locales/<code>.json） */
++export async function setLocale(code: string): Promise<void> {
++  const bundle = await window.lmx.i18n(code);
++  if (!bundle) return;
++  locale = bundle.locale;
++  if (Object.keys(bundle.languages).length) languages = bundle.languages;
++  dict = bundle.strings;
++  compile();
++  store.save('lang', locale);
++  observe();
++  applyAll();
++}
++
++/** 启动时调用一次：读取上次选择的语言并开始监听新渲染的 UI */
++export async function initI18n(): Promise<void> {
++  observe();
++  await setLocale(store.load<string>('lang', EN));
++}
+diff --git a/app/src/renderer/select.ts b/app/src/renderer/select.ts
+index a1efa00..7a555b8 100644
+--- a/app/src/renderer/select.ts
++++ b/app/src/renderer/select.ts
+@@ -17,6 +17,8 @@ export interface SelectOpts {
+   disabled?: boolean;
+   icon?: string;
+   width?: number;
++  /** 选项本身是语言原名（如 English / 简体中文），不参与界面翻译 */
++  noI18n?: boolean;
+ }
+ 
+ let openClose: (() => void) | null = null;
+@@ -27,7 +29,7 @@ export function select(choices: Choice[], value: string, onChange: (v: string) =
+   const pic = h('span', { class: 'sel-pic' });
+   const btn = h('button', { class: `sel-btn ${opts.cls ?? ''}`, type: 'button', title: opts.title ?? null, 'aria-haspopup': 'listbox', 'aria-expanded': 'false', disabled: !!opts.disabled }, opts.icon ? icon(opts.icon, 14) : null, choices.some((c) => c.pic) ? pic : null, label, h('span', { class: 'sel-chev' }, icon('chevron', 13))) as HTMLButtonElement;
+   const menu = h('div', { class: 'sel-menu hidden', role: 'listbox' });
+-  const root = h('div', { class: `sel ${opts.up ? 'up' : ''}` }, btn, menu);
++  const root = h('div', { class: `sel ${opts.up ? 'up' : ''}`, ...(opts.noI18n ? { 'data-no-i18n': '' } : {}) }, btn, menu);
+   if (opts.width) menu.style.setProperty('min-width', `${opts.width}px`);
+   let focus = -1;
+ 
